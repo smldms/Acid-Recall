@@ -4,6 +4,11 @@
 
 # ACID RECALL
 
+> **Windows VST3 development branch:** this branch adds an isolated VST3 instrument
+> based on release 1.0. Read [installation, features and alpha limitations](docs/windows-vst3.md).
+> Builds and host validation: [Windows VST3 workflow](../../actions/workflows/windows-vst3.yml).
+> The standalone release described below remains unchanged.
+
 **The memory returns. The machines come alive.**
 
 **[Visit the official ACID RECALL website](https://acidrecall.com)**

@@ -1,0 +1,68 @@
+name: Windows VST3
+on:
+  push:
+    branches: [feat/windows-vst3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vst3:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.1'
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: plugins/windows-vst3 -> target
+          cache-on-failure: true
+      - name: Check plugin formatting
+        run: |
+          rustup toolchain install nightly-2026-10-18 --profile minimal --component rustfmt
+          cargo +nightly-2026-10-18 fmt --manifest-path plugins/windows-vst3/Cargo.toml --check
+      - name: Unit and audio tests
+        run: cargo test --manifest-path plugins/windows-vst3/Cargo.toml --release --locked
+      - name: Lint
+        run: cargo clippy --manifest-path plugins/windows-vst3/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Package VST3
+        run: ./scripts/package-vst3.ps1
+      - name: Download pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+      - name: Provide software OpenGL for the hosted runner
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z -OutFile mesa.7z
+          7z x mesa.7z -omesa -y
+          if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
+          $driver = Get-ChildItem mesa -Filter opengl32.dll -Recurse | Where-Object FullName -Match '[\\/]x64[\\/]' | Select-Object -First 1
+          if (!$driver) { throw 'Mesa x64 OpenGL driver not found' }
+          $validator = Get-ChildItem pluginval -Filter pluginval.exe -Recurse | Select-Object -First 1
+          Get-ChildItem -LiteralPath $driver.DirectoryName -Filter *.dll | Copy-Item -Destination $validator.DirectoryName
+      - name: Validate VST3 in host
+        shell: pwsh
+        run: |
+          $validator = Get-ChildItem pluginval -Filter pluginval.exe -Recurse | Select-Object -First 1
+          $bundle = Join-Path $pwd 'dist/vst3/ACID RECALL.vst3'
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $env:LIBGL_ALWAYS_SOFTWARE = 'true'
+          $arguments = @('--headless', '--strictness-level', '5', '--validate', ('"' + $bundle + '"'), '--verbose', '--timeout-ms', '300000')
+          $process = Start-Process -FilePath $validator.FullName -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput pluginval-output.log -RedirectStandardError pluginval-error.log
+          Get-Content pluginval-output.log
+          Get-Content pluginval-error.log
+          if ($process.ExitCode -ne 0) { throw "pluginval failed: $($process.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ACID-RECALL-VST3-Windows-x64-alpha
+          path: |
+            dist/vst3
+            plugins/windows-vst3/Cargo.lock
+            pluginval-output.log
+            pluginval-error.log
+          if-no-files-found: warn

@@ -1,0 +1,21 @@
+[package]
+name = "acid-recall-vst3"
+version = "1.0.0-alpha.1"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[workspace]
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+orb-engine = { path = "../../crates/orb-engine" }
+rbm = { path = "../../crates/rbm" }
+
+[profile.release]
+lto = "thin"
+strip = true

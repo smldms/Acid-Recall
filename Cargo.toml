@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["plugins/windows-vst3"]
 members = ["crates/rbs", "crates/orb-engine", "crates/orb-cli", "crates/rbm", "crates/orb-player", "crates/orb-ui-art", "crates/orb-ui", "crates/orb-testkit"]
 
 [workspace.package]

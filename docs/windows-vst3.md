@@ -1,8 +1,8 @@
 # ACID RECALL 1.0 — Windows VST3 alpha
 
 Dedicated branch: `feat/windows-vst3`, based on the exact `acid-recall-v1.0.0`
-release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). The standalone engine source
-is unchanged. This is a first plugin edition, not yet feature parity with the
+release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 2 adds live MIDI input
+extensions to the engine on this branch. This is not yet feature parity with the
 standalone application and not a production release.
 
 ## Install and play
@@ -10,19 +10,51 @@ standalone application and not a production release.
 Download the Windows VST3 workflow artifact. Copy the entire **ACID RECALL.vst3**
 directory into `C:\Program Files\Common Files\VST3` (or your DAW's custom VST3
 folder), then rescan plugins. Load ACID RECALL on a stereo instrument track.
+Close Live before replacing an older bundle. For an alpha-1 project using internal
+patterns, select **INTERNAL RACK** after upgrading; MIDI no longer selects patterns.
 
-The patterns initially contain no notes. In each machine tab click **Demo pattern**
-or enter steps. Start the DAW transport. **Follow host** is enabled by default;
-disable it to use **Internal play** and the internal tempo. The four machines mix
-into one stereo output. No ASIO device or physical MIDI port is opened by the plugin.
+**MIDI ABLETON** is the default mode. Create one MIDI track and one plugin instance
+per machine. On each instance click **PLAY FROM ABLETON** on TB-303 A, TB-303 B,
+TR-808 or TR-909. Only that machine is audible in MIDI mode. Draw notes in a Live
+MIDI clip, or arm/monitor the track to play a keyboard. Live playback also works
+with the transport stopped. Incoming MIDI channels all address the selected
+machine; no channel-routing setup is needed.
 
-Use the DAW's automation and MIDI mappings for controls. MIDI channels 1, 2, 3, 4
-select TB-A, TB-B, TR-808, TR-909 respectively; note numbers 36 through 67 select
-patterns 1 through 32. These are pattern triggers, not pitched keyboard notes.
-Changing the on-screen/automated pattern parameter takes control back from MIDI.
-MIDI-selected patterns are performance overrides; the saved pattern parameter
-remains the project's default selection.
-Pattern changes follow the original engine's bar-boundary switching behavior.
+TB notes are chromatic, with last-note priority. Overlapping notes slide without
+retriggering the envelope; releasing the newest note returns to the previous
+held note. Velocity 102-127 adds accent. Note-off, velocity-zero note-on, host
+stop, reset, target changes and **PANIC** release held notes. MIDI CC 120/123
+also clear voices. Pitch bend and sustain pedal are not implemented.
+
+Drum mapping (Live's octave names; MIDI numbers are authoritative):
+
+| Voice | Note | TR-808 | TR-909 |
+| --- | --- | --- | --- |
+| Kick | C1 / 36 | BD | BD |
+| Rim | C#1 / 37 | Rim/clave | Rim |
+| Snare | D1 / 38 | SD | SD |
+| Clap | D#1 / 39 | Clap/maraca | Clap |
+| Low tom | F1 / 41 | Tom/conga | Tom |
+| Closed hat | F#1 / 42 | CH | CH |
+| Mid tom | A1 / 45 | Tom/conga | Tom |
+| Open hat | A#1 / 46 | OH | OH |
+| High tom | C2 / 48 | Tom/conga | Tom |
+| Cymbal | C#2 / 49 | Cymbal | Crash |
+| Ride | D#2 / 51 | - | Ride |
+| Cowbell | G#2 / 56 | Cowbell | - |
+
+Velocity controls hit level and high velocity engages the machine's accent amount.
+Drum note-offs do not truncate one-shot sounds. Draw repeated notes in Live for
+rolls/flams. Use Live automation/MIDI mapping for the exposed sound parameters.
+
+**INTERNAL RACK** plays all four machines' internal patterns, mixed to stereo.
+Use the bank A-D and pattern 1-8 buttons; **RND** creates a pattern, **CLEAR**
+empties it, **COPY/PASTE** copies compatible patterns. Click a TB step for its gate,
+right-click for pitch/accent/slide/octaves. Select a drum voice, then edit its
+16 pads; right-click a 909 pad for accent/flam. **HOST SYNC** follows Live's
+tempo/transport. With sync off, **PLAY** and **TEMPO** control internal playback.
+Pattern changes retain the engine's bar-boundary behavior. No audio device or
+physical MIDI port is opened by the plugin.
 
 ## Implemented
 
@@ -30,7 +62,10 @@ Pattern changes follow the original engine's bar-boundary switching behavior.
 - 32 editable patterns per machine, 1–16 steps, TB note/gate/slide/accent/octaves,
   drum hits and accents, sound controls, mute/level/pan/delay send/distortion.
 - Delay, distortion amount, shuffle, smoothed output gain.
-- Plugin editor, DAW parameter automation, parameter/pattern recall in DAW projects.
+- Graphite four-machine rack with rotary knobs, per-voice drum controls and
+  tom/conga, rim/clave and clap/maraca switches. Separate 909 closed-hat level.
+- Pitched TB MIDI and velocity-sensitive drum MIDI, per-instance target selection.
+- DAW parameter automation, parameter/pattern/input-mode recall in DAW projects.
 - Host tempo, start/stop, position jumps and loop returns; internal play option.
 - Stereo output at 44.1 kHz directly; prepared 32-tap, 1024-phase windowed-sinc
   conversion at higher host rates up to 384 kHz. Conversion latency is reported
@@ -40,14 +75,15 @@ Pattern changes follow the original engine's bar-boundary switching behavior.
 
 ## Alpha limits
 
-This editor is specific to the plugin; it is not the standalone rack interface.
+The editor adapts the standalone Graphite rack layout and rotary controls to host
+parameters. It does not yet embed every standalone Studio panel.
 The custom editor requires a working modern OpenGL driver. The Windows CI runner
 uses Mesa software OpenGL alongside pluginval to exercise the editor; Mesa is not
 included in the plugin bundle. Systems limited to Microsoft's basic OpenGL driver
 cannot open this editor; update the GPU driver before using the custom interface.
 Standalone `.recall`/RBS import/export, sampler/time warp, convolution, extended
-drum patterns, generators, internal MIDI Learn, song arrangement, separate audio
-outputs, PCF/compressor editing and pitched live MIDI are not exposed in this alpha.
+drum patterns, advanced generators, internal MIDI Learn, song arrangement, separate
+audio outputs and PCF/compressor editing are not exposed in this alpha.
 Save/reopen using the DAW project or plugin presets instead.
 
 The legacy engine computes 64-sample blocks at 44.1 kHz. MIDI/parameter edits

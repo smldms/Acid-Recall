@@ -70,6 +70,7 @@ pub const TR909_LABELS: &[&str] = &[
     "Ride level",
     "Ride tune",
     "Flam",
+    "Closed hat level",
 ];
 
 #[derive(Params)]
@@ -81,6 +82,12 @@ pub struct Control {
 #[derive(Params)]
 pub struct Step {
     #[id = "step"]
+    pub value: IntParam,
+}
+
+#[derive(Params)]
+pub struct Detail {
+    #[id = "detail"]
     pub value: IntParam,
 }
 
@@ -110,6 +117,8 @@ pub struct Machine {
     pub lengths: Vec<Length>,
     #[nested(array, group = "Steps")]
     pub steps: Vec<Step>,
+    #[nested(array, group = "909 accents and flams")]
+    pub details: Vec<Detail>,
 }
 
 pub fn integer(name: &str, value: i32, max: i32) -> IntParam {
@@ -139,6 +148,7 @@ impl Machine {
                     ),
                     _ => {
                         let at = match i + 2 {
+                            30 => 20,
                             20 => 21,
                             21 => 22,
                             22 => 20,
@@ -160,6 +170,11 @@ impl Machine {
             send: integer("Delay send", 0, 127),
             distortion: BoolParam::new("Distortion insert", false),
             controls,
+            details: (0..if index == 3 { 512 } else { 0 })
+                .map(|_| Detail {
+                    value: integer("Accent and flam", 0, 0x00ff_ffff).hide(),
+                })
+                .collect(),
             lengths: (0..32)
                 .map(|_| Length {
                     value: IntParam::new("Length", 16, IntRange::Linear { min: 1, max: 16 }).hide(),
@@ -182,6 +197,10 @@ impl Machine {
 
 #[derive(Params)]
 pub struct Parameters {
+    #[id = "midi_mode"]
+    pub midi_mode: BoolParam,
+    #[id = "midi_target"]
+    pub midi_target: IntParam,
     #[persist = "editor"]
     pub editor: Arc<EguiState>,
     #[id = "gain"]
@@ -215,7 +234,9 @@ pub struct Parameters {
 impl Default for Parameters {
     fn default() -> Self {
         Self {
-            editor: EguiState::from_size(1060, 760),
+            midi_mode: BoolParam::new("MIDI Ableton", true),
+            midi_target: integer("MIDI machine", 0, 3),
+            editor: EguiState::from_size(1260, 900),
             gain: FloatParam::new("Output", 0.7, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(10.0)),
             sync: BoolParam::new("Follow host", true),

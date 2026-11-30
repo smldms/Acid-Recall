@@ -11,7 +11,7 @@ use nih_plug::prelude::*;
 use params::Parameters;
 use runtime::Runtime;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub struct AcidRecall {
     params: Arc<Parameters>,
@@ -20,9 +20,8 @@ pub struct AcidRecall {
     playing: bool,
     expected_sample: Option<i64>,
     last_sync: bool,
-    midi_patterns: [Option<u8>; 4],
-    last_patterns: [i32; 4],
     step: Arc<AtomicU32>,
+    panic: Arc<AtomicBool>,
 }
 
 impl Default for AcidRecall {
@@ -34,9 +33,8 @@ impl Default for AcidRecall {
             playing: false,
             expected_sample: None,
             last_sync: true,
-            midi_patterns: [None; 4],
-            last_patterns: [0; 4],
             step: Arc::new(AtomicU32::new(0)),
+            panic: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -52,7 +50,7 @@ impl Plugin for AcidRecall {
         main_output_channels: NonZeroU32::new(2),
         ..AudioIOLayout::const_default()
     }];
-    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     type SysExMessage = ();
     type BackgroundTask = ();
 
@@ -61,7 +59,7 @@ impl Plugin for AcidRecall {
     }
 
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        editor::create(self.params.clone(), self.step.clone())
+        editor::create(self.params.clone(), self.step.clone(), self.panic.clone())
     }
 
     fn initialize(
@@ -86,7 +84,6 @@ impl Plugin for AcidRecall {
         }
         self.playing = false;
         self.expected_sample = None;
-        self.midi_patterns = [None; 4];
     }
 
     fn process(
@@ -103,7 +100,8 @@ impl Plugin for AcidRecall {
             }
             return ProcessStatus::Normal;
         };
-        let sync = self.params.sync.value();
+        let midi = self.params.midi_mode.value();
+        let sync = self.params.sync.value() || midi;
         let host = context.transport();
         let tempo = if sync {
             host.tempo.unwrap_or(self.params.tempo.value() as f64)
@@ -128,22 +126,21 @@ impl Plugin for AcidRecall {
                 _ => false,
             };
         runtime.engine.set_tempo((tempo * 1000.0).round() as u32);
-        for (i, m) in self.params.machines().into_iter().enumerate() {
-            if self.last_patterns[i] != m.pattern.value() {
-                self.midi_patterns[i] = None;
-                self.last_patterns[i] = m.pattern.value();
-            }
+        runtime.apply(&self.params, &[None; 4]);
+        let input_changed =
+            runtime.configure_input(midi, self.params.midi_target.value() as usize, &self.params);
+        if self.panic.swap(false, Ordering::Relaxed) {
+            runtime.panic();
         }
-        runtime.apply(&self.params, &self.midi_patterns);
-        if jumped || (playing && !self.playing) || sync != self.last_sync {
+        if jumped || input_changed || (playing && !self.playing) || sync != self.last_sync {
             runtime.seek(if sync { beat } else { 0.0 });
         }
-        if playing && !runtime.engine.playing() {
+        if playing && !midi && !runtime.engine.playing() {
             runtime.engine.play();
         }
         if !playing && self.playing {
             runtime.engine.stop();
-            runtime.clear_audio();
+            runtime.panic();
         }
         self.playing = playing;
         self.last_sync = sync;
@@ -163,18 +160,14 @@ impl Plugin for AcidRecall {
                 .as_ref()
                 .is_some_and(|event| event.timing() <= frame as u32)
             {
-                if let Some(NoteEvent::NoteOn {
-                    channel,
-                    note,
-                    velocity,
-                    ..
-                }) = event
-                    && channel < 4
-                    && (36..68).contains(&note)
-                    && velocity > 0.0
-                {
-                    self.midi_patterns[channel as usize] = Some(note - 36);
-                    runtime.apply(&self.params, &self.midi_patterns);
+                match event {
+                    Some(NoteEvent::NoteOn { note, velocity, .. }) => {
+                        runtime.note_on(note, velocity);
+                    }
+                    Some(NoteEvent::NoteOff { note, .. }) => runtime.note_off(note),
+                    Some(NoteEvent::Choke { .. }) => runtime.panic(),
+                    Some(NoteEvent::MidiCC { cc: 120 | 123, .. }) => runtime.panic(),
+                    _ => {}
                 }
                 event = context.next_event();
             }

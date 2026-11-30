@@ -661,6 +661,20 @@ impl SongDevice for Tr909 {
 }
 
 impl ChannelDevice for Tr909 {
+    fn midi_note_on(&mut self, voice: u8, velocity: f32, _legato: bool) {
+        if (1..12).contains(&voice) && velocity > 0.0 {
+            let previous = self.gain;
+            let accent = if velocity >= 0.8 {
+                self.live[ACCENT] as f64 * ACC_STEP as f64 + ACC_BASE
+            } else {
+                ACC_BASE
+            };
+            self.gain = st(velocity.clamp(0.0, 1.0) as f64 * GAIN_ACCENT * accent);
+            self.trigger(voice as usize);
+            self.gain = previous;
+        }
+    }
+
     fn set_drum_bank(&mut self, bank: Option<Arc<crate::studio::drums::Bank>>) {
         self.drum_bank = bank;
     }

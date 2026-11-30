@@ -382,7 +382,13 @@ impl Tb303 {
     /// increment `PITCH[pitch >> 4]`.
     fn glide(&mut self, t: &Tables) -> f64 {
         self.pitch = self.pitch.wrapping_mul(11).wrapping_add(self.pitch_target) / 12;
-        t.tb303_pitch[(self.pitch >> 4) as usize] as f64
+        let index = (self.pitch >> 4) as usize;
+        // Live MIDI extends above the legacy pattern pitch table. Preserve its exact
+        // lookup path for all original songs and continue the same tuning curve above it.
+        t.tb303_pitch.get(index).map_or_else(
+            || t.tb303_pitch[3072] as f64 * libm::pow(2.0, (index as f64 - 3072.0) / 768.0),
+            |value| *value as f64,
+        )
     }
 
     /// The cutoff smoother (0x10023F73..0x10023FEC; 0x100248E7..0x1002495F):
@@ -723,6 +729,22 @@ impl SongDevice for Tb303 {
     }
 }
 impl ChannelDevice for Tb303 {
+    fn midi_note_on(&mut self, note: u8, velocity: f32, legato: bool) {
+        self.slide = legato && self.gate != 0.0;
+        self.note_on([0, 0, u8::from(velocity >= 0.8), 0, 0, 0]);
+        let tune = TUNE_TABLE[(self.live[TUNE] >> 2) as usize] as i32;
+        let index = (768 + (i32::from(note.min(127)) + tune) * 64).max(0);
+        self.pitch_target = (index as u32) << 4;
+        if !legato {
+            self.pitch = self.pitch_target;
+        }
+    }
+
+    fn midi_note_off(&mut self) {
+        self.slide = false;
+        self.note_off();
+    }
+
     fn gate_open(&self) -> bool {
         self.gate != 0.0 && self.enabled != 0
     }

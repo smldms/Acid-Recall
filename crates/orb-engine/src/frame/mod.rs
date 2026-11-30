@@ -254,6 +254,9 @@ pub trait SongDevice: Send {
 
 /// A mixer channel's sound source: TB-303 #1, #2, TR-808 or TR-909.
 pub trait ChannelDevice: SongDevice {
+    /// Optional live input. Hosts keep the pattern sequencer stopped in this mode.
+    fn midi_note_on(&mut self, _note: u8, _velocity: f32, _legato: bool) {}
+    fn midi_note_off(&mut self) {}
     /// Optional Studio tail bank. Keep another owner alive while replacing this on the callback.
     fn set_drum_bank(&mut self, _bank: Option<Arc<crate::studio::drums::Bank>>) {}
     fn set_independent_hats(&mut self, _independent: bool) {}

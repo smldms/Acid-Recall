@@ -2,7 +2,6 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
 mod editor;
-mod midi_drag;
 mod midi_generator;
 #[cfg(test)]
 mod no_alloc;

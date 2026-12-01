@@ -1,4 +1,4 @@
-use crate::{midi_drag, midi_generator as midi};
+use crate::midi_generator as midi;
 use nih_plug_egui::egui;
 use std::io::Write;
 use std::path::PathBuf;
@@ -13,7 +13,6 @@ pub(super) struct Generator {
     options: [midi::Options; 4],
     clips: [Option<Clip>; 4],
     seed: u64,
-    pending: Option<midi_drag::Pending>,
     notice: String,
 }
 impl Default for Generator {
@@ -25,21 +24,12 @@ impl Default for Generator {
             seed: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| d.as_nanos() as u64),
-            pending: None,
             notice: String::new(),
         }
     }
 }
 impl Generator {
     pub fn show(&mut self, ctx: &egui::Context, machine: usize) {
-        if let Some(result) = self.pending.as_ref().and_then(midi_drag::Pending::result) {
-            self.pending = None;
-            self.notice = match result {
-                Ok(true) => "MIDI copied to the host.".into(),
-                Ok(false) => "Drag cancelled. Your generated phrase is still ready.".into(),
-                Err(error) => error,
-            };
-        }
         let mut open = self.open;
         egui::Window::new(format!("RANDOM MIDI / {}", super::MACHINES[machine]))
             .id(egui::Id::new("random-midi-window"))
@@ -99,7 +89,7 @@ impl Generator {
                         Ok(path) => {
                             self.clips[machine] = Some(Clip { notes, steps, path });
                             self.notice =
-                                "Ready. Hold and drag the MIDI button onto your track.".into();
+                                "Ready. Open Explorer to drag the MIDI onto your track.".into();
                         }
                         Err(error) => {
                             self.notice = format!("Cannot prepare MIDI file: {error}");
@@ -148,25 +138,8 @@ impl Generator {
                             },
                         );
                     }
-                    ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                        let drag = ui.add_sized(
-                            [590.0, 42.0],
-                            egui::Button::new("DRAG MIDI TO YOUR TRACK")
-                                .sense(egui::Sense::click_and_drag()),
-                        );
-                        if drag.drag_started() {
-                            match midi_drag::start(&clip.path) {
-                                Ok(pending) => {
-                                    self.pending = Some(pending);
-                                }
-                                Err(error) => {
-                                    self.notice = error;
-                                }
-                            }
-                        }
-                    });
-                    ui.label("Drop onto a MIDI track or empty clip slot. Escape cancels the drag.");
-                    if ui.button("Show MIDI file in Explorer").clicked() {
+                    ui.label("Open the MIDI file below, then drag it from Explorer into your DAW.");
+                    if ui.button("OPEN MIDI FILE IN EXPLORER").clicked() {
                         #[cfg(windows)]
                         if let Err(error) = std::process::Command::new("explorer.exe")
                             .arg(format!("/select,{}", clip.path.display()))

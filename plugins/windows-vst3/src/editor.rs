@@ -6,6 +6,9 @@ use nih_plug_egui::{create_egui_editor, egui};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+#[path = "editor_focus.rs"]
+mod focus;
+
 const ACID: Color32 = Color32::from_rgb(190, 215, 126);
 const INK: Color32 = Color32::from_rgb(232, 234, 231);
 const DIM: Color32 = Color32::from_rgb(133, 138, 136);
@@ -192,6 +195,7 @@ struct State {
     voices: [usize; 2],
     clipboard: Option<([i32; 16], [i32; 16], bool)>,
     random: u32,
+    mapping_help: bool,
 }
 
 fn patterns(
@@ -595,6 +599,10 @@ pub fn create(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::from_rgb(12, 14, 14)))
                 .show(ctx, |ui| {
+                    if params.midi_mode.value() {
+                        focus::show(ui, &params, setter, state, &panic);
+                        return;
+                    }
                     let avail = ui.max_rect();
                     let scale = (avail.width() / 1280.0).min(avail.height() / 1190.0);
                     let rack = Rack {

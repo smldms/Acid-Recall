@@ -1,7 +1,7 @@
 # ACID RECALL 1.0 — Windows VST3 alpha
 
 Dedicated branch: `feat/windows-vst3`, based on the exact `acid-recall-v1.0.0`
-release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 3 adds live MIDI input
+release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 4 adds live MIDI input
 extensions to the engine on this branch. This is not yet feature parity with the
 standalone application and not a production release.
 
@@ -14,14 +14,32 @@ Close your DAW before replacing an older bundle. For an alpha-1 project using in
 patterns, select **INTERNAL RACK** after upgrading; MIDI no longer selects patterns.
 
 **HOST MIDI** is the default mode. Create one MIDI track and one plugin instance
-per machine. On each instance click **PLAY FROM MIDI** on TB-303 A, TB-303 B,
-TR-808 or TR-909. Only that machine is audible in MIDI mode. Draw notes in a host
+per machine. On each instance choose **TB-303 A**, **TB-303 B**, **TR-808** or
+**TR-909** with the selector at the top. Only that machine is audible in MIDI mode.
+Draw notes in a host
 MIDI clip, or arm/monitor the track to play a keyboard. Live playback also works
 with the transport stopped. Incoming MIDI channels all address the selected
 machine; no channel-routing setup is needed.
-The active machine has a bright frame and an **EDITING** header; the other rows
-are dimmed but their selection buttons remain clickable. Internal rack mode keeps
-all four machines fully visible.
+The selected instrument fills a dedicated view with larger sound controls, its mixer
+and sends, and the shared effects. Other machines and their unused internal sequencers
+are hidden. The view scales to the plug-in window. **INTERNAL RACK** restores all four
+machines and their pattern editors; switching views preserves their settings.
+
+### Controller assignments and automation
+
+The **MIDI / AUTOMATION HELP** button explains the host mapping workflow. Parameter
+names include their machine (for example **TB A Cutoff** or **909 Kick decay**).
+All existing parameter IDs remain stable, so saved automation and assignments retain
+their original target. Selecting another machine does not redirect an existing mapping.
+Keep a separate instance per MIDI track.
+
+In Ableton Live, enable **Configure** on the plug-in device and move the desired knobs
+in the plug-in window. Then leave Configure, enter **MIDI Map** (Ctrl+M on Windows),
+select an exposed parameter and move a hardware control. Enable **Remote** for that
+controller's input in Live's MIDI settings. Save an Instrument Rack to retain the
+instrument and its parameter configuration/macros.
+Other hosts provide their own automation and MIDI assignment controls.
+See [Ableton's plug-in manual](https://www.ableton.com/en/manual/using-plug-ins/).
 
 TB notes are chromatic, with last-note priority. Overlapping notes slide without
 retriggering the envelope; releasing the newest note returns to the previous

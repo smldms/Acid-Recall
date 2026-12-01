@@ -133,6 +133,7 @@ pub fn integer(name: &str, value: i32, max: i32) -> IntParam {
 
 impl Machine {
     fn new(index: usize) -> Self {
+        let prefix = ["TB A", "TB B", "808", "909"][index];
         let labels = match index {
             0 | 1 => TB_LABELS,
             2 => TR808_LABELS,
@@ -164,18 +165,18 @@ impl Machine {
                     }
                 };
                 Control {
-                    value: integer(name, value, max),
+                    value: integer(&format!("{prefix} {name}"), value, max),
                 }
             })
             .collect();
         Self {
-            enabled: BoolParam::new("Enabled", true),
+            enabled: BoolParam::new(format!("{prefix} Enabled"), true),
             pattern: integer("Pattern", 0, 31),
-            level: integer("Level", 90, 127),
-            pan: integer("Pan", 64, 127),
-            send: integer("Delay send", 0, 127),
-            reverb_send: integer("Reverb send", 0, 127),
-            distortion: BoolParam::new("Distortion insert", false),
+            level: integer(&format!("{prefix} Level"), 90, 127),
+            pan: integer(&format!("{prefix} Pan"), 64, 127),
+            send: integer(&format!("{prefix} Delay send"), 0, 127),
+            reverb_send: integer(&format!("{prefix} Reverb send"), 0, 127),
+            distortion: BoolParam::new(format!("{prefix} Distortion insert"), false),
             controls,
             details: (0..if index == 3 { 512 } else { 0 })
                 .map(|_| Detail {
@@ -245,7 +246,9 @@ impl Default for Parameters {
         Self {
             effects: Effects::default(),
             midi_mode: BoolParam::new("Host MIDI", true),
-            midi_target: integer("MIDI machine", 0, 3),
+            midi_target: integer("MIDI machine", 0, 3).with_value_to_string(Arc::new(|value| {
+                ["TB-303 A", "TB-303 B", "TR-808", "TR-909"][value as usize].to_owned()
+            })),
             editor: EguiState::from_size(1260, 900),
             gain: FloatParam::new("Output", 0.7, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(10.0)),

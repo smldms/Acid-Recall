@@ -1,7 +1,7 @@
 # ACID RECALL 1.0 — Windows VST3 alpha
 
 Dedicated branch: `feat/windows-vst3`, based on the exact `acid-recall-v1.0.0`
-release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 2 adds live MIDI input
+release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 3 adds live MIDI input
 extensions to the engine on this branch. This is not yet feature parity with the
 standalone application and not a production release.
 
@@ -10,15 +10,18 @@ standalone application and not a production release.
 Download the Windows VST3 workflow artifact. Copy the entire **ACID RECALL.vst3**
 directory into `C:\Program Files\Common Files\VST3` (or your DAW's custom VST3
 folder), then rescan plugins. Load ACID RECALL on a stereo instrument track.
-Close Live before replacing an older bundle. For an alpha-1 project using internal
+Close your DAW before replacing an older bundle. For an alpha-1 project using internal
 patterns, select **INTERNAL RACK** after upgrading; MIDI no longer selects patterns.
 
-**MIDI ABLETON** is the default mode. Create one MIDI track and one plugin instance
-per machine. On each instance click **PLAY FROM ABLETON** on TB-303 A, TB-303 B,
-TR-808 or TR-909. Only that machine is audible in MIDI mode. Draw notes in a Live
+**HOST MIDI** is the default mode. Create one MIDI track and one plugin instance
+per machine. On each instance click **PLAY FROM MIDI** on TB-303 A, TB-303 B,
+TR-808 or TR-909. Only that machine is audible in MIDI mode. Draw notes in a host
 MIDI clip, or arm/monitor the track to play a keyboard. Live playback also works
 with the transport stopped. Incoming MIDI channels all address the selected
 machine; no channel-routing setup is needed.
+The active machine has a bright frame and an **EDITING** header; the other rows
+are dimmed but their selection buttons remain clickable. Internal rack mode keeps
+all four machines fully visible.
 
 TB notes are chromatic, with last-note priority. Overlapping notes slide without
 retriggering the envelope; releasing the newest note returns to the previous
@@ -26,7 +29,7 @@ held note. Velocity 102-127 adds accent. Note-off, velocity-zero note-on, host
 stop, reset, target changes and **PANIC** release held notes. MIDI CC 120/123
 also clear voices. Pitch bend and sustain pedal are not implemented.
 
-Drum mapping (Live's octave names; MIDI numbers are authoritative):
+Drum mapping (octave names vary by host; MIDI numbers are authoritative):
 
 | Voice | Note | TR-808 | TR-909 |
 | --- | --- | --- | --- |
@@ -44,17 +47,35 @@ Drum mapping (Live's octave names; MIDI numbers are authoritative):
 | Cowbell | G#2 / 56 | Cowbell | - |
 
 Velocity controls hit level and high velocity engages the machine's accent amount.
-Drum note-offs do not truncate one-shot sounds. Draw repeated notes in Live for
-rolls/flams. Use Live automation/MIDI mapping for the exposed sound parameters.
+Drum note-offs do not truncate one-shot sounds. Draw repeated notes in your DAW for
+rolls/flams. Use your DAW's automation/MIDI mapping for the exposed sound parameters.
 
 **INTERNAL RACK** plays all four machines' internal patterns, mixed to stereo.
 Use the bank A-D and pattern 1-8 buttons; **RND** creates a pattern, **CLEAR**
 empties it, **COPY/PASTE** copies compatible patterns. Click a TB step for its gate,
 right-click for pitch/accent/slide/octaves. Select a drum voice, then edit its
-16 pads; right-click a 909 pad for accent/flam. **HOST SYNC** follows Live's
+16 pads; right-click a 909 pad for accent/flam. **HOST SYNC** follows the host's
 tempo/transport. With sync off, **PLAY** and **TEMPO** control internal playback.
 Pattern changes retain the engine's bar-boundary behavior. No audio device or
 physical MIDI port is opened by the plugin.
+
+## Effects
+
+- **REVERB**: the standalone Studio's stereo convolution engine and its default
+  synthetic 1.8-second response. Turn up each machine's **REVERB** send and the
+  global **RETURN**. Pre-delay, low cut, high cut and stereo width are automatable.
+  This is ACID RECALL's Studio addition, not an original ReBirth effect.
+- **PCF**: the native ReBirth pattern-controlled filter. A machine's **PCF** button
+  routes it through the filter (one machine at a time, as in the original).
+  Controls: frequency, resonance, envelope amount, 55 patterns (0-54), decay and
+  low-pass/band-pass mode. Its rhythm follows the host even in external MIDI mode.
+- **DISTORTION**: enable **DIST** on each desired machine; use the global amount
+  and shape knobs. Shape zero is the native hard-clip mode. The global button
+  bypasses the distortion without losing the machine routing or knob values.
+- All routing and controls are recalled in host projects. New reverb sends default
+  to zero and PCF routing to off, preserving existing projects' dry sound.
+- Reset, seek and panic clear the reverb tail without realtime allocation.
+  Ordinary note release lets the reverb decay.
 
 ## Implemented
 
@@ -81,9 +102,9 @@ The custom editor requires a working modern OpenGL driver. The Windows CI runner
 uses Mesa software OpenGL alongside pluginval to exercise the editor; Mesa is not
 included in the plugin bundle. Systems limited to Microsoft's basic OpenGL driver
 cannot open this editor; update the GPU driver before using the custom interface.
-Standalone `.recall`/RBS import/export, sampler/time warp, convolution, extended
+Standalone `.recall`/RBS import/export, sampler/time warp, external IR loading, extended
 drum patterns, advanced generators, internal MIDI Learn, song arrangement, separate
-audio outputs and PCF/compressor editing are not exposed in this alpha.
+audio outputs and compressor editing are not exposed in this alpha.
 Save/reopen using the DAW project or plugin presets instead.
 
 The legacy engine computes 64-sample blocks at 44.1 kHz. MIDI/parameter edits

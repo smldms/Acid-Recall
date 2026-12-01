@@ -106,6 +106,24 @@ pub struct Convolver {
 }
 
 impl Convolver {
+    /// Clear the tail without allocating or replacing prepared FFT plans.
+    pub fn clear(&mut self) {
+        for channel in &mut self.channels {
+            for partition in std::iter::once(&mut channel.head).chain(channel.tail.iter_mut()) {
+                for history in &mut partition.history {
+                    history.fill(Complex::default());
+                }
+                partition.input.fill(Complex::default());
+                partition.sum.fill(Complex::default());
+                partition.overlap.fill(0.0);
+                partition.cursor = 0;
+            }
+            channel.input.fill(0.0);
+            channel.delayed.fill(0.0);
+            channel.position = 0;
+        }
+    }
+
     /// IRs must already be resampled to 44.1 kHz. Mono IRs may be duplicated by the caller.
     pub fn new(ir: &[[f32; 2]]) -> Result<Self, String> {
         if ir.is_empty() || ir.len() > 6 * 44100 || ir.iter().flatten().any(|x| !x.is_finite()) {

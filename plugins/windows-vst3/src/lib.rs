@@ -144,6 +144,7 @@ impl Plugin for AcidRecall {
         }
         self.playing = playing;
         self.last_sync = sync;
+        runtime.host_clock(beat, host.playing);
         self.expected_sample = if playing {
             sample_pos.map(|p| p.saturating_add(buffer.samples() as i64))
         } else {

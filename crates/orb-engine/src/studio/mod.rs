@@ -127,6 +127,26 @@ pub struct Studio {
 }
 
 impl Studio {
+    /// Host reset/seek: clear wet history without realtime allocation or deallocation.
+    pub fn clear_reverb(&mut self) {
+        self.convolver.clear();
+        if let Some(previous) = &mut self.previous {
+            previous.clear();
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.clear();
+        }
+        self.send = [[0.0; 64]; 2];
+        self.predelay.fill([0.0; 2]);
+        self.delay_position = 0;
+        self.high_state = [0.0; 2];
+        self.low_state = [0.0; 2];
+        self.smooth_sends = [0.0; 4];
+        self.smooth_return = 0.0;
+        self.smooth_delay = self.settings.predelay_ms * 44.1;
+        self.wet_remaining = 0;
+    }
+
     /// Prepare on a worker/UI thread, then transfer the box to the player.
     pub fn new(convolver: Box<Convolver>) -> Self {
         Self {

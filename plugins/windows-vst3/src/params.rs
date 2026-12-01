@@ -2,6 +2,10 @@ use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::Arc;
 
+#[path = "params_effects.rs"]
+mod effects;
+pub use effects::Effects;
+
 pub const TB_LABELS: &[&str] = &[
     "Tune",
     "Cutoff",
@@ -109,6 +113,8 @@ pub struct Machine {
     pub pan: IntParam,
     #[id = "send"]
     pub send: IntParam,
+    #[id = "rev_send"]
+    pub reverb_send: IntParam,
     #[id = "dist"]
     pub distortion: BoolParam,
     #[nested(array, group = "Sound")]
@@ -168,6 +174,7 @@ impl Machine {
             level: integer("Level", 90, 127),
             pan: integer("Pan", 64, 127),
             send: integer("Delay send", 0, 127),
+            reverb_send: integer("Reverb send", 0, 127),
             distortion: BoolParam::new("Distortion insert", false),
             controls,
             details: (0..if index == 3 { 512 } else { 0 })
@@ -197,6 +204,8 @@ impl Machine {
 
 #[derive(Params)]
 pub struct Parameters {
+    #[nested(id_prefix = "fx", group = "Effects")]
+    pub effects: Effects,
     #[id = "midi_mode"]
     pub midi_mode: BoolParam,
     #[id = "midi_target"]
@@ -234,7 +243,8 @@ pub struct Parameters {
 impl Default for Parameters {
     fn default() -> Self {
         Self {
-            midi_mode: BoolParam::new("MIDI Ableton", true),
+            effects: Effects::default(),
+            midi_mode: BoolParam::new("Host MIDI", true),
             midi_target: integer("MIDI machine", 0, 3),
             editor: EguiState::from_size(1260, 900),
             gain: FloatParam::new("Output", 0.7, FloatRange::Linear { min: 0.0, max: 1.0 })

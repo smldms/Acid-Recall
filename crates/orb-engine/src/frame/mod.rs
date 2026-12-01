@@ -803,6 +803,8 @@ pub struct Frame {
     pub independent_hats: bool,
     /// Optional Studio instruments/effects, prepared outside the audio callback.
     pub studio: Option<Box<crate::studio::Studio>>,
+    /// Optional host clock for effects while instrument pattern playback is stopped.
+    pub effect_tick: Option<i32>,
     /// Optional TB ducking; the default state preserves the original rendering exactly.
     pub sidechain: crate::sidechain::Ducker,
     pub state: MixerState,
@@ -876,6 +878,7 @@ impl Frame {
         Frame {
             independent_hats: false,
             studio: None,
+            effect_tick: None,
             sidechain: crate::sidechain::Ducker::default(),
             state: MixerState::default(),
             vintage: false,
@@ -902,7 +905,7 @@ impl Frame {
             tables: &self.tables,
             meter_index: self.state.meter_index as usize,
             tempo: self.seq.globals.tempo,
-            tick: self.seq.tick_pos(),
+            tick: self.effect_tick.unwrap_or_else(|| self.seq.tick_pos()),
             stack_word: None,
         };
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
@@ -1001,7 +1004,7 @@ impl Frame {
             tables: &self.tables,
             meter_index: mi,
             tempo: self.seq.globals.tempo,
-            tick: self.seq.tick_pos(),
+            tick: self.effect_tick.unwrap_or_else(|| self.seq.tick_pos()),
             stack_word: None,
         };
         let bus = &mut self.bus;

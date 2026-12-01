@@ -1,6 +1,10 @@
 use crate::params::Parameters;
 use orb_engine::frame::{Devices, Engine};
 use orb_engine::song::Device;
+use orb_engine::studio::{
+    Studio,
+    convolution::{Convolver, synthetic},
+};
 use orb_engine::tables::Tables;
 use std::sync::Arc;
 
@@ -30,14 +34,19 @@ pub struct Runtime {
     held: [u8; 128],
     velocities: [f32; 128],
     held_count: usize,
+    effect_beat: f64,
+    host_playing: bool,
 }
 
 impl Runtime {
     pub fn new(rate: f32) -> Self {
-        let engine = Engine::new(
+        let mut engine = Engine::new(
             Arc::new(Tables::new()),
             Devices::implemented(Some(rbm::standard::builtin_samples())),
         );
+        // Same deterministic 1.8 s response as the standalone Studio default.
+        let convolver = Convolver::new(&synthetic(1, 1.8)).expect("valid built-in reverb");
+        engine.frame.studio = Some(Box::new(Studio::new(Box::new(convolver))));
         let mut coefficients = vec![[0.0; TAPS]; PHASES];
         for (phase, taps) in coefficients.iter_mut().enumerate() {
             let fraction = phase as f64 / PHASES as f64;
@@ -73,6 +82,8 @@ impl Runtime {
             held: [0; 128],
             velocities: [0.0; 128],
             held_count: 0,
+            effect_beat: 0.0,
+            host_playing: false,
         };
         runtime.engine.set_song_mode(0);
         runtime.engine.mixer_global(0, 100);
@@ -88,6 +99,9 @@ impl Runtime {
     }
 
     pub fn clear_audio(&mut self) {
+        if let Some(studio) = &mut self.engine.frame.studio {
+            studio.clear_reverb();
+        }
         self.block.fill(0);
         self.cursor = 64;
         self.history.fill([0.0; 2]);
@@ -97,6 +111,7 @@ impl Runtime {
     }
 
     pub fn seek(&mut self, beat: f64) {
+        self.effect_beat = beat.max(0.0);
         self.held_count = 0;
         self.engine.halt();
         self.engine.reset();
@@ -183,6 +198,34 @@ impl Runtime {
     }
 
     pub fn apply(&mut self, p: &Parameters, midi_patterns: &[Option<u8>; 4]) {
+        let fx = &p.effects;
+        self.engine
+            .device_param(Device::Pcf, 0, fx.pcf.value() as u8);
+        for (index, value) in [
+            fx.frequency.value(),
+            fx.resonance.value(),
+            fx.amount.value(),
+            fx.pattern.value(),
+            fx.decay.value(),
+            i32::from(fx.lowpass.value()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.engine
+                .device_param(Device::Pcf, index as u8 + 1, value as u8);
+        }
+        self.engine.mixer_global(2, fx.pcf_route.value() as u8);
+        if let Some(studio) = &mut self.engine.frame.studio {
+            let settings = &mut studio.settings;
+            settings.enabled = fx.reverb.value();
+            settings.return_gain = fx.return_gain.value() as f64 / 100.0;
+            settings.predelay_ms = fx.predelay.value() as f64;
+            settings.low_cut = fx.low_cut.value() as f64;
+            settings.high_cut = fx.high_cut.value() as f64;
+            settings.width = fx.width.value() as f64 / 100.0;
+            settings.sends = p.machines().map(|m| m.reverb_send.value() as f64 / 127.0);
+        }
         self.engine.set_shuffle(p.shuffle.value() as u8);
         self.engine
             .device_param(Device::Delay, 0, p.delay.value() as u8);
@@ -191,7 +234,10 @@ impl Runtime {
         self.engine.device_param(Device::Delay, 2, 1);
         self.engine
             .device_param(Device::Delay, 3, p.feedback.value() as u8);
-        self.engine.device_param(Device::Distortion, 0, 1);
+        self.engine
+            .device_param(Device::Distortion, 0, fx.distortion.value() as u8);
+        self.engine
+            .device_param(Device::Distortion, 2, fx.shape.value() as u8);
         self.engine
             .device_param(Device::Distortion, 1, p.drive.value() as u8);
         for (i, m) in p.machines().into_iter().enumerate() {
@@ -250,12 +296,27 @@ impl Runtime {
         }
     }
 
+    pub fn host_clock(&mut self, beat: f64, playing: bool) {
+        self.host_playing = playing;
+        // Account for audio already rendered ahead in the cached native block.
+        let ahead = (64 - self.cursor) as f64 / 44100.0;
+        let tempo = self.engine.frame.seq.globals.tempo as f64 / 1000.0;
+        self.effect_beat = beat.max(0.0) + if playing { ahead * tempo / 60.0 } else { 0.0 };
+    }
+
     fn native(&mut self) -> [f32; 2] {
         if self.cursor == 64 {
+            self.engine.frame.effect_tick = self
+                .midi
+                .then(|| (self.effect_beat * 192.0).clamp(0.0, i32::MAX as f64) as i32);
             // Always render whole engine blocks. The legacy render API does not support
             // repeatedly requesting fewer samples than its pending leftover block.
             self.block.fill(0);
             self.engine.render(&mut self.block, 64);
+            if self.host_playing {
+                self.effect_beat +=
+                    64.0 / 44100.0 * self.engine.frame.seq.globals.tempo as f64 / 60000.0;
+            }
             self.cursor = 0;
         }
         let frame = [
@@ -293,7 +354,7 @@ impl Runtime {
     }
 }
 
-/// General MIDI percussion notes. Labels in the editor include Live's octave names.
+/// General MIDI percussion notes; numeric keys are independent of host octave naming.
 pub fn drum_voice(machine: usize, note: u8) -> Option<u8> {
     Some(match note {
         35 | 36 => 1,
@@ -334,6 +395,88 @@ pub fn drum_voice(machine: usize, note: u8) -> Option<u8> {
 mod tests {
     use super::*;
     use orb_engine::frame::{ChannelDevice, SongDevice};
+
+    #[test]
+    fn default_effects_preserve_the_dry_engine_output_exactly() {
+        let p = Parameters::default();
+        let mut plugin = Runtime::new(44100.0);
+        let mut legacy = Runtime::new(44100.0);
+        legacy.engine.frame.studio = None;
+        for r in [&mut plugin, &mut legacy] {
+            r.apply(&p, &[None; 4]);
+            r.configure_input(true, 0, &p);
+            r.note_on(48, 0.6);
+        }
+        for _ in 0..8192 {
+            assert_eq!(plugin.next(), legacy.next());
+        }
+    }
+
+    #[test]
+    fn reverb_has_a_stereo_tail_and_reset_clears_it_without_allocating() {
+        let mut p = Parameters::default();
+        p.a.reverb_send = crate::params::integer("send", 127, 127);
+        p.effects.return_gain = crate::params::integer("return", 100, 100);
+        for rate in [44100.0, 48000.0, 96000.0] {
+            let mut wet = Runtime::new(rate);
+            let mut dry = Runtime::new(rate);
+            wet.apply(&p, &[None; 4]);
+            dry.apply(&Parameters::default(), &[None; 4]);
+            wet.configure_input(true, 0, &p);
+            dry.configure_input(true, 0, &p);
+            wet.note_on(48, 0.6);
+            dry.note_on(48, 0.6);
+            let mut tail = 0.0;
+            let mut stereo = 0.0;
+            let allocations = crate::no_alloc::count(|| {
+                for frame in 0..rate as usize {
+                    if frame == rate as usize / 10 {
+                        wet.note_off(48);
+                        dry.note_off(48);
+                    }
+                    let a = wet.next();
+                    let b = dry.next();
+                    assert!(a.iter().all(|v| v.is_finite()));
+                    if frame > rate as usize / 3 {
+                        tail += (a[0] - b[0]).abs() + (a[1] - b[1]).abs();
+                        stereo += (a[0] - a[1]).abs();
+                    }
+                }
+                wet.seek(4.0);
+            });
+            assert_eq!(allocations, 0);
+            assert!(tail > 0.01, "missing wet tail at {rate}");
+            assert!(stereo > 0.01, "mono reverb at {rate}");
+            assert!(energy(&mut wet, 4096) < 0.001);
+        }
+    }
+
+    #[test]
+    fn effect_parameters_route_native_pcf_and_distortion_and_clock_runs_in_midi_mode() {
+        let mut p = Parameters::default();
+        p.effects.pcf_route = crate::params::integer("route", 1, 4);
+        p.effects.shape = crate::params::integer("shape", 90, 127);
+        let mut r = Runtime::new(44100.0);
+        r.apply(&p, &[None; 4]);
+        r.configure_input(true, 0, &p);
+        assert_eq!(r.engine.frame.devices.mixer.live.pcf_id, 1);
+        assert_eq!(r.engine.frame.devices.dist.live()[2], 90);
+        r.host_clock(8.0, true);
+        r.note_on(48, 0.6);
+        for _ in 0..4410 {
+            r.next();
+        }
+        assert!(r.engine.frame.effect_tick.unwrap() > 8 * 192);
+        assert!(!r.engine.playing());
+        for pattern in 0..55 {
+            p.effects.pattern = crate::params::integer("pattern", pattern, 54);
+            r.apply(&p, &[None; 4]);
+            assert_eq!(r.engine.frame.devices.pcf.live()[4], pattern as u8);
+            for _ in 0..128 {
+                assert!(r.next().iter().all(|x| x.is_finite()));
+            }
+        }
+    }
 
     fn live(target: usize, rate: f32) -> Runtime {
         let p = Parameters::default();

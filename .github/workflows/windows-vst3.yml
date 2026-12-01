@@ -26,7 +26,7 @@ jobs:
           rustup toolchain install nightly-2026-10-18 --profile minimal --component rustfmt
           cargo +nightly-2026-10-18 fmt --manifest-path plugins/windows-vst3/Cargo.toml --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup run nightly-2026-10-18 rustfmt --edition 2024 --check crates/orb-engine/src/tb303.rs crates/orb-engine/src/tr808.rs crates/orb-engine/src/tr909.rs
+          rustup run nightly-2026-10-18 rustfmt --edition 2024 --check crates/orb-engine/src/frame/mod.rs crates/orb-engine/src/studio/mod.rs
       - name: Unit and audio tests
         run: cargo test --manifest-path plugins/windows-vst3/Cargo.toml --release --locked
       - name: Legacy engine reference corpus

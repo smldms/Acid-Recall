@@ -561,7 +561,7 @@ fn drums(
                 .circle_filled(rect.center_top(), 2.0 * rack.scale, INK);
         }
     }
-    rack.text(ui, 850.0, y + 52.0, 12.0, "ABLETON DRUM NOTES", ACID);
+    rack.text(ui, 850.0, y + 52.0, 12.0, "MIDI DRUM NOTES", ACID);
     for (k, text) in [
         "BD = C1 (36)",
         "SD = D1 (38)",
@@ -596,14 +596,14 @@ pub fn create(
                 .frame(egui::Frame::NONE.fill(Color32::from_rgb(12, 14, 14)))
                 .show(ctx, |ui| {
                     let avail = ui.max_rect();
-                    let scale = (avail.width() / 1280.0).min(avail.height() / 1050.0);
+                    let scale = (avail.width() / 1280.0).min(avail.height() / 1190.0);
                     let rack = Rack {
-                        origin: avail.center() - Vec2::new(1280.0, 1050.0) * scale * 0.5,
+                        origin: avail.center() - Vec2::new(1280.0, 1190.0) * scale * 0.5,
                         scale,
                     };
                     rack.text(ui, 28.0, 29.0, 26.0, "ACID RECALL", ACID);
                     rack.text(ui, 29.0, 53.0, 11.0, "1.0 / VST3 / GRAPHITE", DIM);
-                    for (i, (name, value)) in [("MIDI ABLETON", true), ("INTERNAL RACK", false)]
+                    for (i, (name, value)) in [("HOST MIDI", true), ("INTERNAL RACK", false)]
                         .iter()
                         .enumerate()
                     {
@@ -620,18 +620,12 @@ pub fn create(
                             set(setter, &params.midi_mode, *value);
                         }
                     }
-                    rack.text(
-                        ui,
-                        580.0,
-                        29.0,
-                        12.0,
-                        if params.midi_mode.value() {
-                            "One instance per MIDI track. Select its machine below."
-                        } else {
-                            "Internal patterns follow the host transport and tempo."
-                        },
-                        DIM,
-                    );
+                    let focus = if params.midi_mode.value() {
+                        format!("EDITING: {}", MACHINES[params.midi_target.value() as usize])
+                    } else {
+                        "INTERNAL RACK / ALL MACHINES".to_owned()
+                    };
+                    rack.text(ui, 580.0, 29.0, 20.0, &focus, ACID);
                     knob(
                         ui,
                         rack,
@@ -711,7 +705,7 @@ pub fn create(
                             if target && params.midi_mode.value() {
                                 "MIDI INPUT ACTIVE"
                             } else {
-                                "PLAY FROM ABLETON"
+                                "PLAY FROM MIDI"
                             },
                             target && params.midi_mode.value(),
                         )
@@ -726,15 +720,19 @@ pub fn create(
                         } else {
                             drums(ui, rack, row, y, m, setter, state, current);
                         }
-                        for (i, (label, parameter)) in
-                            [("LEVEL", &m.level), ("PAN", &m.pan), ("SEND", &m.send)]
-                                .iter()
-                                .enumerate()
+                        for (i, (label, parameter)) in [
+                            ("LEVEL", &m.level),
+                            ("PAN", &m.pan),
+                            ("DELAY", &m.send),
+                            ("REVERB", &m.reverb_send),
+                        ]
+                        .iter()
+                        .enumerate()
                         {
                             knob(
                                 ui,
                                 rack,
-                                rack.rect(1072.0 + i as f32 * 61.0, y + 35.0, 42.0, 62.0),
+                                rack.rect(1066.0 + i as f32 * 49.0, y + 35.0, 36.0, 58.0),
                                 label,
                                 *parameter,
                                 setter,
@@ -748,7 +746,7 @@ pub fn create(
                             if button(
                                 ui,
                                 rack,
-                                rack.rect(1072.0 + i as f32 * 90.0, y + 112.0, 80.0, 23.0),
+                                rack.rect(1066.0 + i as f32 * 65.0, y + 112.0, 59.0, 23.0),
                                 (row, "mix-switch", i),
                                 label,
                                 parameter.value(),
@@ -758,56 +756,176 @@ pub fn create(
                                 set(setter, *parameter, !parameter.value());
                             }
                         }
-                    }
-                    rack.card(ui, rack.rect(14.0, 960.0, 1252.0, 78.0));
-                    if button(
-                        ui,
-                        rack,
-                        rack.rect(28.0, 984.0, 100.0, 25.0),
-                        "delay",
-                        "DELAY",
-                        params.delay.value(),
-                    )
-                    .clicked()
-                    {
-                        set(setter, &params.delay, !params.delay.value());
-                    }
-                    for (i, (label, parameter)) in [
-                        ("TIME", &params.delay_steps),
-                        ("FEEDBACK", &params.feedback),
-                        ("DRIVE", &params.drive),
-                        ("SWING", &params.shuffle),
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        knob(
+                        let route = row as i32 + 1;
+                        if button(
                             ui,
                             rack,
-                            rack.rect(160.0 + i as f32 * 100.0, 970.0, 42.0, 59.0),
-                            label,
-                            *parameter,
-                            setter,
-                            ("fx", i),
-                        );
+                            rack.rect(1196.0, y + 112.0, 59.0, 23.0),
+                            (row, "pcf-route"),
+                            "PCF",
+                            params.effects.pcf_route.value() == route,
+                        )
+                        .clicked()
+                        {
+                            set(
+                                setter,
+                                &params.effects.pcf_route,
+                                if params.effects.pcf_route.value() == route {
+                                    0
+                                } else {
+                                    route
+                                },
+                            );
+                        }
+                        if params.midi_mode.value() {
+                            let whole_row = rack.rect(14.0, y, 1252.0, height);
+                            if target {
+                                ui.painter().rect_stroke(
+                                    whole_row,
+                                    6.0 * rack.scale,
+                                    Stroke::new(2.5 * rack.scale, ACID),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().rect_filled(
+                                    rack.rect(14.0, y + 8.0, 4.0, height - 16.0),
+                                    rack.scale,
+                                    ACID,
+                                );
+                            } else {
+                                // Paint-only veil: the MIDI selection button remains clickable.
+                                ui.painter().rect_filled(
+                                    whole_row,
+                                    6.0 * rack.scale,
+                                    Color32::from_black_alpha(115),
+                                );
+                            }
+                        }
                     }
-                    rack.text(
-                        ui,
-                        610.0,
-                        988.0,
-                        11.0,
-                        "Knobs: drag / Shift for precision / double-click to reset",
-                        DIM,
-                    );
-                    rack.text(
-                        ui,
-                        610.0,
-                        1010.0,
-                        11.0,
-                        "TB steps: right-click to edit. Drum buttons select the pad lane.",
-                        DIM,
-                    );
+                    effects(ui, rack, &params, setter);
                 });
         },
     )
+}
+
+fn effects(ui: &mut Ui, rack: Rack, p: &Parameters, setter: &ParamSetter) {
+    let fx = &p.effects;
+    for (x, w) in [(14.0, 290.0), (314.0, 210.0), (534.0, 732.0)] {
+        rack.card(ui, rack.rect(x, 960.0, w, 98.0));
+    }
+    for (id, x, label, parameter) in [
+        ("delay-on", 28.0, "DELAY", &p.delay),
+        ("dist-on", 328.0, "DISTORTION", &fx.distortion),
+        ("pcf-on", 548.0, "PCF", &fx.pcf),
+    ] {
+        if button(
+            ui,
+            rack,
+            rack.rect(x, 970.0, 110.0, 21.0),
+            id,
+            label,
+            parameter.value(),
+        )
+        .clicked()
+        {
+            set(setter, parameter, !parameter.value());
+        }
+    }
+    for (i, (x, label, parameter)) in [
+        (32.0, "TIME", &p.delay_steps),
+        (123.0, "FEEDBACK", &p.feedback),
+        (220.0, "SWING", &p.shuffle),
+        (340.0, "AMOUNT", &p.drive),
+        (440.0, "SHAPE", &fx.shape),
+        (560.0, "FREQUENCY", &fx.frequency),
+        (670.0, "RESONANCE", &fx.resonance),
+        (780.0, "AMOUNT", &fx.amount),
+        (890.0, "PATTERN", &fx.pattern),
+        (1000.0, "DECAY", &fx.decay),
+    ]
+    .iter()
+    .enumerate()
+    {
+        knob(
+            ui,
+            rack,
+            rack.rect(*x, 997.0, 36.0, 51.0),
+            label,
+            *parameter,
+            setter,
+            ("effect", i),
+        );
+    }
+    if button(
+        ui,
+        rack,
+        rack.rect(1110.0, 1008.0, 136.0, 28.0),
+        "pcf-mode",
+        if fx.lowpass.value() {
+            "LOW-PASS"
+        } else {
+            "BAND-PASS"
+        },
+        fx.lowpass.value(),
+    )
+    .clicked()
+    {
+        set(setter, &fx.lowpass, !fx.lowpass.value());
+    }
+    let route = fx.pcf_route.value();
+    let route_name = if route == 0 {
+        "Route with a machine's PCF button"
+    } else {
+        MACHINES[route as usize - 1]
+    };
+    rack.text(ui, 685.0, 980.0, 11.0, route_name, DIM);
+    rack.card(ui, rack.rect(14.0, 1068.0, 1252.0, 108.0));
+    if button(
+        ui,
+        rack,
+        rack.rect(28.0, 1080.0, 130.0, 25.0),
+        "reverb-on",
+        "REVERB",
+        fx.reverb.value(),
+    )
+    .clicked()
+    {
+        set(setter, &fx.reverb, !fx.reverb.value());
+    }
+    rack.text(ui, 28.0, 1130.0, 11.0, "STUDIO SPACE / 1.8 s", DIM);
+    for (i, (label, parameter)) in [
+        ("RETURN", &fx.return_gain),
+        ("PRE-DELAY", &fx.predelay),
+        ("LOW CUT", &fx.low_cut),
+        ("HIGH CUT", &fx.high_cut),
+        ("WIDTH", &fx.width),
+    ]
+    .iter()
+    .enumerate()
+    {
+        knob(
+            ui,
+            rack,
+            rack.rect(240.0 + i as f32 * 130.0, 1090.0, 46.0, 66.0),
+            label,
+            *parameter,
+            setter,
+            ("reverb", i),
+        );
+    }
+    rack.text(
+        ui,
+        945.0,
+        1110.0,
+        11.0,
+        "Turn up REVERB on each machine",
+        DIM,
+    );
+    rack.text(
+        ui,
+        945.0,
+        1130.0,
+        11.0,
+        "to feed the stereo reverb return.",
+        DIM,
+    );
 }

@@ -78,9 +78,21 @@ pub(super) fn show(
         310.0,
         110.0,
         13.0,
-        "Play and sequence from your MIDI track / all MIDI channels",
+        "Play from your MIDI track / all channels",
         DIM,
     );
+    if button(
+        ui,
+        rack,
+        rack.rect(840.0, 90.0, 186.0, 32.0),
+        "random-midi",
+        "RANDOM MIDI",
+        state.generator.open,
+    )
+    .clicked()
+    {
+        state.generator.open = !state.generator.open;
+    }
     if button(
         ui,
         rack,
@@ -100,6 +112,9 @@ pub(super) fn show(
         percussion(ui, rack, row, m, setter);
     }
     mixer(ui, rack, row, m, p, setter);
+    if state.generator.open {
+        state.generator.show(ui.ctx(), row);
+    }
     // Keep effect controls and their parameter identities shared with the full rack.
     effects(
         ui,

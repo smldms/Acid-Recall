@@ -1,7 +1,7 @@
 # ACID RECALL 1.0 — Windows VST3 alpha
 
 Dedicated branch: `feat/windows-vst3`, based on the exact `acid-recall-v1.0.0`
-release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 4 adds live MIDI input
+release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 5 includes live MIDI input
 extensions to the engine on this branch. This is not yet feature parity with the
 standalone application and not a production release.
 
@@ -76,6 +76,35 @@ right-click for pitch/accent/slide/octaves. Select a drum voice, then edit its
 tempo/transport. With sync off, **PLAY** and **TEMPO** control internal playback.
 Pattern changes retain the engine's bar-boundary behavior. No audio device or
 physical MIDI port is opened by the plugin.
+
+## Random MIDI generator (alpha 5)
+
+In the dedicated HOST MIDI view, open **RANDOM MIDI**. Choose 1-64 sixteenth-note
+steps (quick choices: 8/16/32/64), then **RANDOM / GENERATE**. TB controls include
+root, scale, density, accents, slides and variation. TR patterns reuse the Studio's
+Techno/IDM/Break rhythm generator, with the correct 808/909 MIDI note mapping.
+
+Hold and drag **DRAG MIDI TO YOUR TRACK** onto a MIDI track or empty clip slot in
+your DAW. This copies a standard MIDI file, with editable notes, durations and
+velocities. It does not write into the currently open clip automatically.
+Notes use 960 PPQ and follow the host tempo; the file contains no tempo override.
+The exact selected length is stored even when the phrase ends in rests. Some
+hosts round the visible clip boundary to a bar; adjust the clip loop if needed.
+TB slides use overlapping different-pitch notes and accents use velocity >=102.
+No note extends beyond the export boundary; wraparound slides are not exported.
+
+Changing generator controls prepares the next generation; the existing phrase
+changes only when **RANDOM / GENERATE** is pressed again. Each machine retains
+its own last phrase while the editor is open. The generator does not alter
+the instrument's sound or internal patterns. Save the dropped clip in your DAW
+project; generator settings/previews are not persisted in plug-in presets.
+
+Windows Shell performs the drag outside the editor's frame callback. Escape
+cancels. **Show MIDI file in Explorer** provides access to the same export if a
+host does not accept a direct drag. Files are retained in the Windows temporary
+directory under ACID-RECALL-MIDI, including after closing the editor, to allow
+asynchronous imports. Manual drag-and-drop testing in the target DAW is still
+required; automated checks cover MIDI timing, notes and Shell data-object creation.
 
 ## Effects
 

@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[path = "editor_focus.rs"]
 mod focus;
+#[path = "editor_generator.rs"]
+mod generator;
 
 const ACID: Color32 = Color32::from_rgb(190, 215, 126);
 const INK: Color32 = Color32::from_rgb(232, 234, 231);
@@ -196,6 +198,7 @@ struct State {
     clipboard: Option<([i32; 16], [i32; 16], bool)>,
     random: u32,
     mapping_help: bool,
+    generator: generator::Generator,
 }
 
 fn patterns(

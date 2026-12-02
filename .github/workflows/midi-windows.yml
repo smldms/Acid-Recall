@@ -156,36 +156,3 @@ jobs:
           BUILD_SHA: ${{ github.sha }}
         shell: bash
         run: bash scripts/publish-acid-release.sh
-
-  publish-laptop-test:
-    name: Publish separate laptop compatibility test
-    needs: windows
-    if: github.ref == 'refs/heads/codex/windows-dx12-1.1'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: ACID-RECALL-Windows-x64
-          path: midi-preview
-      - name: Publish V1.1 laptop test without replacing the stable download
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BUILD_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag=acid-recall-v1.1.0-laptop-test
-          asset=ACID-RECALL-1.1.0-LAPTOP-TEST-Windows-x64.zip
-          (cd midi-preview && zip -r "../${asset}" .)
-          cp midi-preview/RELEASE-NOTES.md laptop-notes.md
-          printf '\nBuild source: https://github.com/%s/commit/%s\n' "$GH_REPO" "$BUILD_SHA" >> laptop-notes.md
-          if gh release view "$tag" > /dev/null 2>&1; then
-            test "$(gh api "repos/${GH_REPO}/commits/${tag}" --jq .sha)" = "$BUILD_SHA"
-            gh release upload "$tag" "$asset" --clobber
-          else
-            if pinned_sha=$(gh api "repos/${GH_REPO}/commits/${tag}" --jq .sha 2>/dev/null); then test "$pinned_sha" = "$BUILD_SHA"; fi
-            gh release create "$tag" "$asset" --target "$BUILD_SHA" --title 'ACID RECALL 1.1 — Laptop compatibility test' --prerelease --latest=false --notes-file laptop-notes.md
-          fi

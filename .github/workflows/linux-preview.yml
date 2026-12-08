@@ -29,7 +29,8 @@ jobs:
       - name: Set build metadata
         run: scripts/release-env.sh >> "$GITHUB_ENV"
       - name: Test MIDI control and clock
-        run: cargo test --locked -p orb-ui --lib midi::
+        run: |
+          cargo test --locked -p orb-ui --lib midi::
       - name: Build Linux binaries
         run: scripts/build.sh "$TARGET"
       - name: Package and test the AppImage
@@ -37,9 +38,9 @@ jobs:
           SKIP_BUILD=1 scripts/package-appimage.sh "$TARGET"
           image="dist/$TARGET/OpenRB-338-$(scripts/version.sh)-x86_64.AppImage"
           scripts/appimage-smoke.sh "$image"
-          mv "$image" "dist/$TARGET/ACID-RECALL-Linux-preview-$(scripts/version.sh)-x86_64.AppImage"
+          mv "$image" "dist/$TARGET/ACID-RECALL-1.1.0-Linux-preview-$(scripts/version.sh)-x86_64.AppImage"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ACID-RECALL-Linux-preview-x86_64
-          path: dist/x86_64-unknown-linux-gnu/ACID-RECALL-Linux-preview-*-x86_64.AppImage
+          name: ACID-RECALL-1.1.0-Linux-preview-x86_64
+          path: dist/x86_64-unknown-linux-gnu/ACID-RECALL-1.1.0-Linux-preview-*-x86_64.AppImage
           if-no-files-found: error

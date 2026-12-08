@@ -1,7 +1,7 @@
 # ACID RECALL 1.0 — Windows VST3 alpha
 
 Dedicated branch: `feat/windows-vst3`, based on the exact `acid-recall-v1.0.0`
-release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 6 includes live MIDI input
+release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 7 includes live MIDI input
 extensions to the engine on this branch. This is not yet feature parity with the
 standalone application and not a production release.
 
@@ -77,15 +77,18 @@ tempo/transport. With sync off, **PLAY** and **TEMPO** control internal playback
 Pattern changes retain the engine's bar-boundary behavior. No audio device or
 physical MIDI port is opened by the plugin.
 
-## Random MIDI generator (alpha 6)
+## Random MIDI generator (alpha 7)
 
 In the dedicated HOST MIDI view, open **RANDOM MIDI**. Choose 1-64 sixteenth-note
 steps (quick choices: 8/16/32/64), then **RANDOM / GENERATE**. TB controls include
 root, scale, density, accents, slides and variation. TR patterns reuse the Studio's
 Techno/IDM/Break rhythm generator, with the correct 808/909 MIDI note mapping.
 
-Click **OPEN MIDI FILE IN EXPLORER**, then drag the selected `.mid` file from
-Explorer onto a MIDI track in your DAW. This imports editable notes, durations and
+Click **PREVIEW** to audition through the selected instrument and effects at host tempo,
+including with transport stopped. **STOP** releases voices; **Loop** enables repeat.
+Incoming host notes take priority and cancel preview. **DRAG MIDI** transfers the phrase
+directly onto a MIDI track. **EXPORT MIDI** saves to an editable destination path.
+**OPEN MIDI FILE IN EXPLORER** remains the fallback. This imports editable notes, durations and
 velocities. It does not write into the currently open clip automatically.
 Notes use 960 PPQ and follow the host tempo; the file contains no tempo override.
 The exact selected length is stored even when the phrase ends in rests. Some
@@ -99,14 +102,13 @@ its own last phrase while the editor is open. The generator does not alter
 the instrument's sound or internal patterns. Save the dropped clip in your DAW
 project; generator settings/previews are not persisted in plug-in presets.
 
-Alpha 6 removes the native in-plugin drag implementation after a reported crash
-at drag start in Ableton Live 11.1.6. A local crash dump records an access violation
-in windows.storage.dll; the exact cause is not yet established. Explorer export
-is a protective workaround, not a restored direct drag feature. No native OLE drag
-callbacks remain in the plugin. Direct drag must not return without target-host
-interaction testing. Automated checks cover MIDI timing and notes, not the host gesture.
-Files are retained in the Windows temporary directory under ACID-RECALL-MIDI,
-including after closing the editor, to allow asynchronous imports.
+Alpha 7 replaces the former Shell drag path with explicit OLE data/source objects.
+It is a validation candidate: the original exact crash cause and successful real-DAW
+gestures remain unconfirmed. See [changelog, investigation and manual test protocol](vst3-alpha7-validation.md).
+Files stay under the Windows temporary directory's ACID-RECALL-MIDI folder after closing
+the editor, for asynchronous imports. Unused files older than seven days are cleaned on
+generation; live clips and retained transfer objects hold protective read leases.
+Save imported MIDI in your project or export to a permanent destination.
 
 ## Effects
 

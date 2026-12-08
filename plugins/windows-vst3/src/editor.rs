@@ -588,10 +588,14 @@ pub fn create(
     params: Arc<Parameters>,
     step: Arc<AtomicU32>,
     panic: Arc<AtomicBool>,
+    preview: Arc<crate::preview::Shared>,
 ) -> Option<Box<dyn Editor>> {
     create_egui_editor(
         params.editor.clone(),
-        State::default(),
+        State {
+            generator: generator::Generator::new(preview),
+            ..State::default()
+        },
         |ctx, _| {
             let mut visuals = egui::Visuals::dark();
             visuals.selection.bg_fill = ACID;

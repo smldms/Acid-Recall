@@ -1,11 +1,15 @@
 // Upstream vst3_com's vtable macro emits this compatibility warning on Rust 1.99.
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
+mod drag_data;
 mod editor;
+mod midi_drag;
+mod midi_files;
 mod midi_generator;
 #[cfg(test)]
 mod no_alloc;
 mod params;
+mod preview;
 mod runtime;
 
 use nih_plug::prelude::*;
@@ -23,6 +27,8 @@ pub struct AcidRecall {
     last_sync: bool,
     step: Arc<AtomicU32>,
     panic: Arc<AtomicBool>,
+    preview: Arc<preview::Shared>,
+    preview_player: preview::Player,
 }
 
 impl Default for AcidRecall {
@@ -36,6 +42,8 @@ impl Default for AcidRecall {
             last_sync: true,
             step: Arc::new(AtomicU32::new(0)),
             panic: Arc::new(AtomicBool::new(false)),
+            preview: Arc::new(preview::Shared::default()),
+            preview_player: preview::Player::default(),
         }
     }
 }
@@ -60,7 +68,12 @@ impl Plugin for AcidRecall {
     }
 
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        editor::create(self.params.clone(), self.step.clone(), self.panic.clone())
+        editor::create(
+            self.params.clone(),
+            self.step.clone(),
+            self.panic.clone(),
+            self.preview.clone(),
+        )
     }
 
     fn initialize(
@@ -80,6 +93,8 @@ impl Plugin for AcidRecall {
     }
 
     fn reset(&mut self) {
+        self.preview.stop();
+        self.preview_player = preview::Player::default();
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.seek(0.0);
         }
@@ -131,6 +146,7 @@ impl Plugin for AcidRecall {
         let input_changed =
             runtime.configure_input(midi, self.params.midi_target.value() as usize, &self.params);
         if self.panic.swap(false, Ordering::Relaxed) {
+            self.preview.stop();
             runtime.panic();
         }
         if jumped || input_changed || (playing && !self.playing) || sync != self.last_sync {
@@ -143,9 +159,26 @@ impl Plugin for AcidRecall {
             runtime.engine.stop();
             runtime.panic();
         }
+        if input_changed || jumped || (playing != self.playing) {
+            self.preview.stop();
+        }
         self.playing = playing;
         self.last_sync = sync;
-        runtime.host_clock(beat, host.playing);
+        if self.preview_player.update(
+            &self.preview,
+            self.params.midi_target.value() as usize,
+            midi && self.params.editor.is_open(),
+        ) {
+            runtime.panic();
+        }
+        runtime.host_clock(
+            if self.preview_player.active {
+                self.preview_player.beat()
+            } else {
+                beat
+            },
+            host.playing || self.preview_player.active,
+        );
         self.expected_sample = if playing {
             sample_pos.map(|p| p.saturating_add(buffer.samples() as i64))
         } else {
@@ -164,16 +197,34 @@ impl Plugin for AcidRecall {
             {
                 match event {
                     Some(NoteEvent::NoteOn { note, velocity, .. }) => {
+                        if self.preview_player.active {
+                            self.preview.stop();
+                            self.preview_player.active = false;
+                            runtime.panic();
+                        }
                         runtime.note_on(note, velocity);
                     }
-                    Some(NoteEvent::NoteOff { note, .. }) => runtime.note_off(note),
-                    Some(NoteEvent::Choke { .. }) => runtime.panic(),
-                    Some(NoteEvent::MidiCC { cc: 120 | 123, .. }) => runtime.panic(),
+                    Some(NoteEvent::NoteOff { note, .. }) if !self.preview_player.active => {
+                        runtime.note_off(note)
+                    }
+                    Some(NoteEvent::Choke { .. } | NoteEvent::MidiCC { cc: 120 | 123, .. }) => {
+                        self.preview.stop();
+                        self.preview_player.active = false;
+                        runtime.panic();
+                    }
                     _ => {}
                 }
                 event = context.next_event();
             }
-            let audio = if frame < preroll {
+            self.preview_player
+                .sample(&self.preview, tempo, self.sample_rate, |e| {
+                    if e.velocity == 0 {
+                        runtime.note_off(e.pitch);
+                    } else {
+                        runtime.note_on(e.pitch, f32::from(e.velocity) / 127.0);
+                    }
+                });
+            let audio = if frame < preroll && !self.preview_player.active {
                 [0.0; 2]
             } else {
                 runtime.next()

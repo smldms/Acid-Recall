@@ -20,10 +20,17 @@ Two acid bass lines. An 808. A 909. Eight sample lanes. A controller under your 
     <img src="https://raw.githubusercontent.com/smldms/Acid-Recall/main/assets/brand/download-windows.svg" alt="DOWNLOAD — Windows x64 portable ZIP" width="300" height="64">
   </a>
   <br>
-  <sub>Version 1.0 stable · Windows x64 · Free · No installation · No GitHub account required</sub>
+  <sub>Version 1.1 stable · Windows x64 · Free · No installation · No GitHub account required</sub>
 </p>
 
-## ACID RECALL 1.0 stable — 22 November 2026
+## ACID RECALL 1.1 stable — 2 December 2026
+
+Windows now starts with **DirectX 12 by default**, avoiding the reported Vulkan crash on
+Intel laptops. The DX12 build has been tested and validated by the user on the affected laptop.
+See the [1.1 release notes](docs/releases/1.1.0.md) and [graphics guide](docs/graphics-startup.md).
+Future Windows releases retain this default and its automated startup check.
+
+## Included since ACID RECALL 1.0 — 22 November 2026
 
 - **ACID RECALL project files:** new Save As operations default to **.recall**. Existing
   **.orb338** projects still open and Save keeps their original filenames. The binary
@@ -87,17 +94,17 @@ or the [TR balance guide](docs/studio.md#tr-808--tr-909-balance).
 **main** contains the current ACID RECALL source and documentation. New changes are
 developed on short-lived branches and reviewed before integration.
 
-- **[Download ACID RECALL 1.0 for Windows x64](https://github.com/smldms/Acid-Recall/releases/download/windows-preview/ACID-RECALL-Windows-x64.zip)**:
+- **[Download ACID RECALL 1.1 for Windows x64](https://github.com/smldms/Acid-Recall/releases/download/windows-preview/ACID-RECALL-Windows-x64.zip)**:
   extract the ZIP and launch **ACID-RECALL.exe**. No installer or GitHub account is needed.
   The permanent link follows successful public Windows builds from main; it does not expire.
-- **[1.0 stable release notes](https://github.com/smldms/Acid-Recall/releases/tag/acid-recall-v1.0.0)**
+- **[1.1 stable release notes](https://github.com/smldms/Acid-Recall/releases/tag/acid-recall-v1.1.0)**
   and the [changelog](CHANGELOG.md) describe this release. For historical test builds, see
   [GitHub Actions](https://github.com/smldms/Acid-Recall/actions/workflows/midi-windows.yml).
 - **[Read the Studio guide](docs/studio.md)** for sampler, effects, MIDI setup and project limits.
 - **[Visit the original OpenRB-338 project](https://github.com/pingw33n/OpenRB-338)** for the
   upstream implementation, its releases and documentation.
 
-The official 1.0 binary is the **Windows x64 portable ZIP**. macOS and Linux remain source-build
+The official 1.1 binary is the **Windows x64 portable ZIP**. macOS and Linux remain source-build
 targets; Android and iPad applications are not included in this release. The permanent download
 URL keeps its historical `windows-preview` path so existing website links continue to work.
 
@@ -188,7 +195,7 @@ This fork is now called ACID RECALL. The memory returns. The machines come alive
 
 ## Current scope
 
-ACID RECALL 1.0 is a standalone rack and sequencer with **Windows MIDI Clock IN/OUT**.
+ACID RECALL 1.1 is a standalone rack and sequencer with **Windows MIDI Clock IN/OUT**.
 Choose **MASTER / OUT** to send tempo and transport to
 external machines, or **SLAVE / IN** to follow their tempo and Start/Continue/Stop.
 Song Position Pointer supports locating; an OUT delay setting helps compensate audio latency.

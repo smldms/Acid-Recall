@@ -6,6 +6,17 @@
   the ALSA sequencer (`midir` crate). It delivers the same packed message words as the Windows
   and macOS backends, so mappings and routing files are unchanged.
 
+## 1.1.0 stable — 2 December 2026
+
+- Windows selects DX12 before graphics instance creation, avoiding Vulkan initialization by default.
+- Added `--graphics dx12|vulkan|auto`, with command-line priority over valid `WGPU_BACKEND` overrides.
+- Preserved original non-Windows graphics defaults and all audio, MIDI and project behavior.
+- Added a graphics startup guide; version 1.1 is now the default stable Windows download.
+- The user tested and validated the DX12 build on the affected laptop.
+- Windows CI checks default DX12 rendering before publishing future stable builds.
+
+[1.1 stable release notes](docs/releases/1.1.0.md) · [Graphics startup guide](docs/graphics-startup.md)
+
 ## 1.0.0 — 22 November 2026
 
 First stable ACID RECALL release, built on OpenRB-338.

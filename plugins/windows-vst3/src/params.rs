@@ -6,6 +6,13 @@ use std::sync::Arc;
 mod effects;
 pub use effects::Effects;
 
+pub const SPACES: [&str; 4] = [
+    "Tight room",
+    "Concrete chamber",
+    "Warehouse",
+    "Diffuse plate",
+];
+
 pub const TB_LABELS: &[&str] = &[
     "Tune",
     "Cutoff",
@@ -144,7 +151,10 @@ impl Machine {
             .enumerate()
             .map(|(i, name)| {
                 let (value, max) = match index {
-                    0 | 1 => ([64, 75, 75, 70, 65, 70, 0][i], if i == 6 { 1 } else { 127 }),
+                    0 | 1 => (
+                        orb_engine::tb303::DEFAULT_PARAMS[i + 2] as i32,
+                        if i == 6 { 1 } else { 127 },
+                    ),
                     2 => (
                         orb_engine::tr808::DEFAULT_PARAMS[i + 2] as i32,
                         if [9, 12, 15, 17, 19].contains(&i) {

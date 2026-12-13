@@ -36,6 +36,9 @@ pub struct Runtime {
     held_count: usize,
     effect_beat: f64,
     host_playing: bool,
+    spaces: [Option<Box<Convolver>>; 4],
+    space: usize,
+    retiring_space: Option<usize>,
 }
 
 impl Runtime {
@@ -44,9 +47,15 @@ impl Runtime {
             Arc::new(Tables::new()),
             Devices::implemented(Some(rbm::standard::builtin_samples())),
         );
-        // Same deterministic 1.8 s response as the standalone Studio default.
-        let convolver = Convolver::new(&synthetic(1, 1.8)).expect("valid built-in reverb");
-        engine.frame.studio = Some(Box::new(Studio::new(Box::new(convolver))));
+        // Build every IR and FFT plan before the audio callback. Studio owns
+        // the current space and, during a crossfade, the outgoing one too.
+        let mut spaces = std::array::from_fn(|i| {
+            let ir = synthetic(i, 1.8);
+            Some(Box::new(
+                Convolver::new(&ir).expect("valid built-in reverb"),
+            ))
+        });
+        engine.frame.studio = Some(Box::new(Studio::new(spaces[1].take().unwrap())));
         let mut coefficients = vec![[0.0; TAPS]; PHASES];
         for (phase, taps) in coefficients.iter_mut().enumerate() {
             let fraction = phase as f64 / PHASES as f64;
@@ -84,6 +93,9 @@ impl Runtime {
             held_count: 0,
             effect_beat: 0.0,
             host_playing: false,
+            spaces,
+            space: 1,
+            retiring_space: None,
         };
         runtime.engine.set_song_mode(0);
         runtime.engine.mixer_global(0, 100);
@@ -217,6 +229,21 @@ impl Runtime {
         }
         self.engine.mixer_global(2, fx.pcf_route.value() as u8);
         if let Some(studio) = &mut self.engine.frame.studio {
+            // Return the previous IR to its slot only after Studio's 100 ms
+            // fade. Rapid automation follows the latest value at that point.
+            if let (Some(index), Some(mut old)) = (self.retiring_space, studio.retired()) {
+                old.clear();
+                self.spaces[index] = Some(old);
+                self.retiring_space = None;
+            }
+            let space = fx.space.value() as usize;
+            if space != self.space && self.retiring_space.is_none() {
+                let next = self.spaces[space].take().expect("inactive space");
+                let displaced = studio.replace_reverb(next);
+                debug_assert!(displaced.is_none());
+                self.retiring_space = Some(self.space);
+                self.space = space;
+            }
             let settings = &mut studio.settings;
             settings.enabled = fx.reverb.value();
             settings.return_gain = fx.return_gain.value() as f64 / 100.0;
@@ -409,6 +436,54 @@ mod tests {
         }
         for _ in 0..8192 {
             assert_eq!(plugin.next(), legacy.next());
+        }
+    }
+
+    #[test]
+    fn both_basses_start_with_native_controls() {
+        let p = Parameters::default();
+        for machine in [&p.a, &p.b] {
+            let values: Vec<_> = machine.controls.iter().map(|c| c.value.value()).collect();
+            assert_eq!(values, [64, 20, 90, 20, 100, 64, 0]);
+        }
+    }
+
+    #[test]
+    fn studio_spaces_render_distinct_audio() {
+        let mut p = Parameters::default();
+        p.a.reverb_send = crate::params::integer("send", 127, 127);
+        p.effects.return_gain = crate::params::integer("return", 100, 100);
+        let mut renders = Vec::new();
+        for space in 0..4 {
+            p.effects.space = crate::params::integer("space", space, 3);
+            let mut r = Runtime::new(44100.0);
+            r.apply(&p, &[None; 4]);
+            r.configure_input(true, 0, &p);
+            energy(&mut r, 4608);
+            r.apply(&p, &[None; 4]);
+            r.note_on(48, 0.6);
+            let audio: Vec<_> = (0..8192).map(|_| r.next()).collect();
+            assert!(!renders.contains(&audio));
+            renders.push(audio);
+        }
+    }
+
+    #[test]
+    fn reverb_switches_reuse_the_bank_and_follow_the_latest_request() {
+        let mut p = Parameters::default();
+        let mut r = Runtime::new(44100.0);
+        r.apply(&p, &[None; 4]);
+        assert_eq!(r.space, 1);
+        for (request, expected) in [(0, 0), (2, 0), (3, 3), (2, 2), (1, 1), (0, 0)] {
+            p.effects.space = crate::params::integer("space", request, 3);
+            let allocations = crate::no_alloc::count(|| {
+                r.apply(&p, &[None; 4]);
+                if request != 0 {
+                    energy(&mut r, 4608);
+                }
+            });
+            assert_eq!(allocations, 0);
+            assert_eq!(r.space, expected);
         }
     }
 

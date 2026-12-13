@@ -927,20 +927,20 @@ fn effects(ui: &mut Ui, rack: Rack, p: &Parameters, setter: &ParamSetter) {
             ("reverb", i),
         );
     }
-    rack.text(
-        ui,
-        945.0,
-        1110.0,
-        11.0,
-        "Turn up REVERB on each machine",
-        DIM,
-    );
-    rack.text(
-        ui,
-        945.0,
-        1130.0,
-        11.0,
-        "to feed the stereo reverb return.",
-        DIM,
-    );
+    for (i, name) in crate::params::SPACES.iter().enumerate() {
+        let x = 888.0 + (i % 2) as f32 * 182.0;
+        let y = 1084.0 + (i / 2) as f32 * 40.0;
+        if button(
+            ui,
+            rack,
+            rack.rect(x, y, 174.0, 34.0),
+            ("space", i),
+            name,
+            fx.space.value() == i as i32,
+        )
+        .clicked()
+        {
+            set(setter, &fx.space, i as i32);
+        }
+    }
 }

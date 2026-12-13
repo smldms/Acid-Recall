@@ -1,9 +1,29 @@
 # ACID RECALL 1.0 — Windows VST3 alpha
 
 Dedicated branch: `feat/windows-vst3`, based on the exact `acid-recall-v1.0.0`
-release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 7 includes live MIDI input
+release (`5b8d4c19f31e16c8376b72d8de8acee5a538603e`). Alpha 8 includes live MIDI input
 extensions to the engine on this branch. This is not yet feature parity with the
 standalone application and not a production release.
+
+## Alpha 8 changes
+
+- Both TBs now initialize from the engine's factory settings. Cutoff, resonance,
+  envelope, decay and accent change from 75/75/70/65/70 to 20/90/20/100/64.
+  Tune stays at 64 and the oscillator starts on saw. Saved parameter values
+  still take precedence. In HOST MIDI, **TB INIT** restores only the selected
+  synth's seven sound controls, leaving effects, patterns and mixer intact.
+- For a dry A/B test, use a fresh standalone song and TB INIT in the plug-in.
+  Match levels, disable effects, use MIDI 36 at velocity 80 with no overlap,
+  and hold for half a sixteenth note. The internal sequencer normally gates
+  halfway through a step. Random MIDI still uses three quarters for ordinary
+  notes. Overlapping pitches and accented notes also affect articulation.
+- The four Studio spaces are available in both views. The plug-in prepares
+  all four responses per instance at initialization and reuses them through
+  Studio's 100 ms crossfade. Fast changes converge on the latest selection.
+  Test all four with one repeating pattern, automate changes, save and reopen
+  the project, then check a second instance with a different space.
+- Alpha 7 drag and preview were confirmed in Ableton Live by the user. Both
+  paths are unchanged. Alpha 8 still needs a listening test in a host.
 
 ## Install and play
 
@@ -112,8 +132,10 @@ Save imported MIDI in your project or export to a permanent destination.
 
 ## Effects
 
-- **REVERB**: the standalone Studio's stereo convolution engine and its default
-  synthetic 1.8-second response. Turn up each machine's **REVERB** send and the
+- **REVERB** uses the standalone Studio's stereo convolution engine. Choose
+  **Tight room**, **Concrete chamber** (default), **Warehouse** or **Diffuse plate**
+  with the automatable **Reverb space** selector. Duration is fixed at 1.8 seconds
+  for all four. Turn up each machine's **REVERB** send and the
   global **RETURN**. Pre-delay, low cut, high cut and stereo width are automatable.
   This is ACID RECALL's Studio addition, not an original ReBirth effect.
 - **PCF**: the native ReBirth pattern-controlled filter. A machine's **PCF** button

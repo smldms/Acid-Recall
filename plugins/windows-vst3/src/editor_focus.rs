@@ -152,6 +152,20 @@ pub(super) fn show(
 
 fn synth(ui: &mut Ui, rack: Rack, row: usize, m: &Machine, setter: &ParamSetter) {
     rack.text(ui, 38.0, 180.0, 15.0, "BASS SYNTHESIZER", INK);
+    if button(
+        ui,
+        rack,
+        rack.rect(870.0, 164.0, 110.0, 30.0),
+        (row, "tb-init"),
+        "TB INIT",
+        false,
+    )
+    .clicked()
+    {
+        for control in &m.controls {
+            set(setter, &control.value, control.value.default_plain_value());
+        }
+    }
     let wave = &m.controls[6].value;
     for (value, label) in ["SAW", "SQUARE"].iter().enumerate() {
         if button(

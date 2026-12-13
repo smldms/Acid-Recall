@@ -25,6 +25,8 @@ pub struct Effects {
     pub lowpass: BoolParam,
     #[id = "rev_on"]
     pub reverb: BoolParam,
+    #[id = "rev_space"]
+    pub space: IntParam,
     #[id = "rev_return"]
     pub return_gain: IntParam,
     #[id = "rev_predelay"]
@@ -51,6 +53,8 @@ impl Default for Effects {
             decay: integer("PCF decay", 90, 127),
             lowpass: BoolParam::new("PCF low-pass (off: band-pass)", true),
             reverb: BoolParam::new("Reverb", true),
+            space: integer("Reverb space", 1, 3)
+                .with_value_to_string(std::sync::Arc::new(|i| super::SPACES[i as usize].into())),
             return_gain: integer("Reverb return", 25, 100).with_unit(" %"),
             predelay: integer("Reverb pre-delay", 18, 200).with_unit(" ms"),
             low_cut: IntParam::new(

@@ -1,5 +1,17 @@
 # AGENTS.md: the OpenRB-338 repository
 
+## ACID RECALL Windows release requirement
+
+The owner validated the Windows DX12 fix on 2 December 2026. Starting with stable 1.1,
+all future ACID RECALL Windows versions must select DX12 before graphics instance creation
+by default. Preserve `crates/orb-ui/src/graphics.rs`, its use from the native startup options,
+the graphics/CLI regression tests, and the actual default DX12 rendering check in Windows CI.
+Explicit `--graphics` and valid `WGPU_BACKEND` overrides remain supported; non-Windows
+platform defaults remain unchanged. When integrating older development branches (including
+V2 and VST work), carry this requirement forward wherever a Windows graphics instance is
+created. Do not publish a Windows release that silently restores Vulkan enumeration by default.
+
+
 OpenRB-338 (the command line tool is `orb`, the crates are `orb-*`, the environment variables
 `ORB_*`; the GitHub repository and the local checkout folder are both `openrb-338`) is a
 reimplementation in Rust of the audio engine of Propellerhead ReBirth RB-338 2.01. It renders an `.rbs` song, optionally with an `.rbm` mod, to audio. The rendered audio must match the original's "Export Loop as Audio File" output sample for sample, within a tolerance set by a `Decide:` task. A UI with a similar look and feel comes after the engine; it does not have to match the original exactly. MIDI and ReWire are out of scope for now.

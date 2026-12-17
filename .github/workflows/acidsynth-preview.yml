@@ -52,12 +52,26 @@ jobs:
           cache-on-failure: true
       - name: Build the desktop preview
         run: cargo build --locked --release -p orb-ui
+      - name: Verify default DX12 startup
+        shell: pwsh
+        run: |
+          Remove-Item Env:WGPU_BACKEND -ErrorAction SilentlyContinue
+          $env:ORB_GPU_INFO = '1'
+          $graphicsShot = Join-Path $PWD 'dx12-startup.png'
+          $graphicsError = Join-Path $PWD 'dx12-startup.log'
+          $graphicsProcess = Start-Process -FilePath target/release/OpenRB-338.exe -WindowStyle Hidden -PassThru -RedirectStandardError $graphicsError -ArgumentList @('--demo', '--size', '1600x1000', '--screenshot', $graphicsShot)
+          if (-not $graphicsProcess.WaitForExit(45000)) { Stop-Process -Id $graphicsProcess.Id; throw 'DX12 startup timed out' }
+          $graphicsLog = Get-Content -Raw -LiteralPath $graphicsError
+          Write-Output $graphicsLog
+          if ($graphicsProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $graphicsShot) -or $graphicsLog -notmatch 'gpu: Dx12') { throw 'Default startup did not render using DX12' }
+          Remove-Item Env:ORB_GPU_INFO
       - name: Assemble portable preview
         shell: pwsh
         run: |
           $out = New-Item -ItemType Directory -Path acidsynth-preview
           Copy-Item target/release/OpenRB-338.exe "$out/ACID-RECALL-V2-Preview.exe"
           if (Test-Path assets/demos/Low-Orbit.recall) { Copy-Item assets/demos/Low-Orbit.recall "$out/Low-Orbit.recall" }
+          Copy-Item docs/graphics-startup.md "$out/README-GRAPHICS.md"
           Copy-Item LICENSE "$out/LICENSE"
           Copy-Item docs/LICENSE-SYMPHONIA.txt "$out/LICENSE-SYMPHONIA.txt"
           "V2 AcidSynth preview - ${{ github.sha }}" | Set-Content "$out/VERSION"
@@ -91,10 +105,10 @@ jobs:
               $full.Dispose()
             }
           }
+      - name: Run engine, player and interface tests
+        run: cargo test --locked -p orb-engine -p orb-player -p orb-ui --no-fail-fast
       - uses: actions/upload-artifact@v4
         with:
           name: ACID-RECALL-V2-AcidSynth-Windows-x64
           path: acidsynth-preview/
           if-no-files-found: error
-      - name: Run engine, player and interface tests
-        run: cargo test --locked -p orb-engine -p orb-player -p orb-ui --no-fail-fast

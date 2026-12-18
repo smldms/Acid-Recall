@@ -329,10 +329,23 @@ impl App {
         if index >= 16 || !value.is_finite() {
             return;
         }
+        self.scenes.touch_macro(index, value);
+        self.drive_macro(index, value, None);
+    }
+
+    pub(crate) fn drive_macro(
+        &mut self,
+        index: usize,
+        value: f32,
+        during_morph: Option<&crate::scenes::Bank>,
+    ) {
+        let bank = during_morph.unwrap_or(&self.scenes.bank);
         let current: Vec<_> = self.studio.performance_macros.controls[index]
             .routes
             .iter()
-            .filter(|r| allowed(&r.id) && !self.performance_locked(&r.id))
+            .filter(|r| allowed(&r.id) && !bank.performance_locked(&r.id))
+            // The variation layer has already run for this Morph step.
+            .filter(|r| during_morph.is_none() || !matches!(r.id.as_str(), MUTATE | CHAOS))
             .filter_map(|r| {
                 let raw = match r.id.as_str() {
                     CHAOS => (self.studio.performance_macros.chaos * 127.).round() as u8,

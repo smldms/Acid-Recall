@@ -255,6 +255,7 @@ impl Scenes {
             {
                 if self.bank.slot(self.selected).is_some() {
                     self.bank.ends[side] = self.selected;
+                    self.rides = [None; 16];
                     self.auto = None;
                     self.notice.clear();
                     self.change_due = None;

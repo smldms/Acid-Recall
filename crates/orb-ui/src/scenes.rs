@@ -187,6 +187,9 @@ pub(crate) struct Scenes {
     change_due: Option<i64>,
     phrase_due: Option<i64>,
     needs_morph: bool,
+    // A performer's edits ride on top of the next interpolated base. Never
+    // store this transient layer in the project or replay it on Recall.
+    rides: [Option<f32>; 16],
     notice: String,
     options: bool,
     target_group: usize,
@@ -367,6 +370,14 @@ impl Scenes {
             match app.apply_scene(&p.scene) {
                 Ok(()) => {
                     self.temp = was;
+                    self.rides = [None; 16];
+                    if !p.temp && !p.restore {
+                        if p.slot == Some(self.bank.ends[0]) {
+                            self.morph = 0;
+                        } else if p.slot == Some(self.bank.ends[1]) {
+                            self.morph = 1000;
+                        }
+                    }
                     self.active = p.slot;
                     self.modified = p.restore;
                     self.reference = None;
@@ -393,6 +404,16 @@ impl Scenes {
         } else {
             self.notice.clear();
             true
+        }
+    }
+
+    pub(crate) fn touch_macro(&mut self, index: usize, value: f32) {
+        if self.auto.is_some()
+            || self.needs_morph
+            || self.morph > 0 && self.morph < 1000
+            || self.rides[index].is_some()
+        {
+            self.rides[index] = Some(value.clamp(0., 1.));
         }
     }
 
@@ -491,6 +512,19 @@ impl Scenes {
         if current != dest {
             match app.apply_scene(&dest) {
                 Ok(()) => {
+                    if self.needs_morph
+                        && self.bank.mode != Mode::Pattern
+                        && self.bank.allows(7, MORPH)
+                        && self.rides.iter().any(Option::is_some)
+                    {
+                        // Read the new Studio values, not the previous display frame.
+                        app.studio_mirror();
+                        for (slot, gesture) in self.rides.iter().enumerate() {
+                            if let Some(value) = gesture {
+                                app.drive_macro(slot, *value, Some(&self.bank));
+                            }
+                        }
+                    }
                     Self::mark(app);
                     self.modified = true;
                 }
@@ -589,10 +623,15 @@ impl Scenes {
     }
 }
 
+impl Bank {
+    pub(crate) fn performance_locked(&self, id: &str) -> bool {
+        self.locked(id, ALL) || self.locks[music::group(id)] != 0
+    }
+}
+
 impl App {
     pub(crate) fn performance_locked(&self, id: &str) -> bool {
-        let bank = &self.scenes.bank;
-        bank.locked(id, ALL) || bank.locks[music::group(id)] != 0
+        self.scenes.bank.performance_locked(id)
     }
 
     pub(crate) fn scene_chaos(&mut self, amount: f32) {
@@ -858,6 +897,46 @@ mod tests {
         app.scene_chaos(0.0);
         std::mem::take(&mut app.scenes).transform(&mut app, true);
         assert_eq!(app.capture_scene().patterns, before.patterns);
+    }
+
+    #[test]
+    fn pressure_and_space_survive_auto_without_stacking_and_recall_releases_them() {
+        let mut app = App::new(Panel::new(), None);
+        app.studio_mirror();
+        let base = app.capture_scene();
+        let mut b = base.clone();
+        b.settings.rumble.values[0] = 0.6;
+        b.settings.width = 0.5;
+        app.scenes.bank.write(0, Box::new(base.clone()));
+        app.scenes.bank.write(1, Box::new(b.clone()));
+        app.scenes.auto = Some(Auto {
+            start: 0,
+            length: 16 * 768,
+            from: 0,
+            to: 1000,
+        });
+        app.set_live_macro(0, 0.5);
+        app.set_live_macro(7, 0.7);
+        app.studio_midi();
+        app.panel.events.clear();
+        let mut scenes = std::mem::take(&mut app.scenes);
+        for f in [420, 470, 420, 999, 1000] {
+            scenes.morph = f;
+            scenes.needs_morph = true;
+            scenes.transform(&mut app, true);
+            app.studio_midi();
+            app.panel.events.clear();
+            let plain = music::morph(&base, &b, f);
+            let extra = app.studio.settings.rumble.values[0] - plain.settings.rumble.values[0];
+            assert!((extra - 0.1).abs() < 0.012, "{f} {extra}");
+            assert_eq!(app.studio.performance_macros.values[7], 0.7);
+            assert_eq!(app.studio.performance_macros.values[0], 0.5);
+        }
+        scenes.request(&mut app, false);
+        assert!(scenes.rides.iter().all(Option::is_none));
+        assert_eq!(scenes.morph, 0);
+        assert_eq!(app.studio.performance_macros, base.macros);
+        assert_eq!(app.studio.settings.rumble, base.settings.rumble);
     }
 
     #[test]

@@ -172,7 +172,12 @@ fn fresh_studio_kicks_have_headroom_without_an_accent_or_rumble() {
         app.start(None);
         app.studio_poll(&ctx);
         finish(&mut app, &mut audio, &ctx);
+        // The kit startup preview is mixed after the master. Its position depends on
+        // how many callbacks ran while the Studio worker built the convolution IR.
+        // Measure the kick alone, even if initialization finished almost immediately.
+        app.studio_command(Command::PreviewStop);
         check_comp(&mut app, &mut audio, 1, true);
+        assert_eq!(audio.preview_position(), None);
         assert!(!app.doc.modified && !app.studio.limiter_bypassed);
         assert_eq!(app.panel.value("tr808.bd_level"), Some(117));
         assert_eq!(app.panel.value("tr909.bd_level"), Some(109));

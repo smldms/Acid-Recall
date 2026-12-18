@@ -2,6 +2,8 @@
 use super::*;
 use egui::{pos2, vec2};
 
+mod fitted;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum Size {
     #[default]
@@ -13,6 +15,9 @@ enum Size {
 #[derive(Default)]
 pub(crate) struct Stage {
     performance: bool,
+    /// Studio opens with all five sequencers visible. The scrolling rack keeps its own folds.
+    scroll: bool,
+    focus: Option<usize>,
     rows: [Size; 5],
     isolated: Option<usize>,
     detail: Option<usize>,
@@ -22,6 +27,14 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
+    fn fitted(&self) -> bool {
+        !self.performance && !self.scroll
+    }
+
+    fn toggle_focus(&mut self, row: usize) {
+        self.focus = (self.focus != Some(row)).then_some(row);
+    }
+
     fn visible(&self, row: usize) -> Size {
         if let Some(selected) = self.isolated {
             if selected == row {
@@ -184,6 +197,30 @@ impl App {
     }
 
     pub(super) fn stage_buttons(&mut self, ui: &mut Ui, rack: Rack) {
+        if self.stage.performance {
+            rack.text(ui, 25.0, 53.0, 8.0, "GRAPHITE STUDIO", DIM);
+        } else {
+            for (i, label) in ["FIT", "RACK"].into_iter().enumerate() {
+                if button(
+                    ui,
+                    rack,
+                    rack.rect(24.0 + 49.0 * i as f32, 43.0, 46.0, 20.0),
+                    ("studio-layout", i),
+                    label,
+                    self.stage.scroll == (i == 1),
+                )
+                .on_hover_text(if i == 0 {
+                    "Fit all five sequencers on screen. Click + to expand one machine."
+                } else {
+                    "Full scrolling rack with independent folds"
+                })
+                .clicked()
+                {
+                    self.stage.scroll = i == 1;
+                    self.stage.focus = None;
+                }
+            }
+        }
         for (i, name) in ["STUDIO", "PERFORMANCE"].into_iter().enumerate() {
             if button(
                 ui,
@@ -270,7 +307,7 @@ impl App {
     }
 
     fn studio_body(&mut self, ui: &mut Ui, body: Rect) {
-        let width = (body.width() * 0.173).clamp(225.0, 370.0);
+        let width = (body.width() * 0.173).clamp(240.0, 370.0);
         let split = body.right() - width;
         let machines = Rect::from_min_max(body.min, pos2(split - 7.0, body.bottom()));
         let rumble = Rect::from_min_size(
@@ -279,6 +316,10 @@ impl App {
         );
         let fx = Rect::from_min_max(pos2(split, rumble.bottom() + 6.0), body.max);
         section(ui, "studio-machines", machines, |ui| {
+            if self.stage.fitted() {
+                self.fitted_machines(ui, machines);
+                return;
+            }
             egui::ScrollArea::both()
                 .id_salt("rack-viewport")
                 .auto_shrink([false, false])
@@ -308,24 +349,7 @@ impl App {
                             self.band(ui, i, area, mode == Size::Compact);
                             continue;
                         }
-                        let card = Rect::from_min_max(area.min + vec2(rail, 0.0), area.max);
-                        self.rail(ui, i, area, rail);
-                        if i == 4 {
-                            self.graphite_sampler(ui, card);
-                        } else {
-                            let rack = Rack {
-                                origin: card.min - vec2(14.0 * WIDTH / 1280.0 * scale, 0.0),
-                                scale,
-                            };
-                            self.full_instrument(ui, rack, i, 0.0, ROWS[i].1);
-                            if i < 2 {
-                                self.graphite_sidechain(
-                                    ui,
-                                    rack.rect(858.0, 119.0, 176.0, 39.0),
-                                    i,
-                                );
-                            }
-                        }
+                        self.full_card(ui, i, area, rail);
                     }
                 });
         });
@@ -346,16 +370,24 @@ impl App {
         });
     }
 
-    fn rail(&mut self, ui: &mut Ui, row: usize, area: Rect, width: f32) {
+    fn full_card(&mut self, ui: &mut Ui, row: usize, area: Rect, width: f32) {
         let rect = Rect::from_min_size(area.min, vec2(width - 3.0, area.height()));
         frame(ui, rect);
         let hit = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0));
         if ui
             .interact(hit, egui::Id::unique(("fold", row)), Sense::click())
-            .on_hover_text("Compact this machine")
+            .on_hover_text(if self.stage.fitted() {
+                "Return to all five sequencers"
+            } else {
+                "Compact this machine"
+            })
             .clicked()
         {
-            self.stage.cycle(row);
+            if self.stage.fitted() {
+                self.stage.focus = None;
+            } else {
+                self.stage.cycle(row);
+            }
         }
         ui.painter().text(
             hit.center(),
@@ -371,12 +403,32 @@ impl App {
             Align2::CENTER_CENTER,
             ["A", "B", "808", "909", "SMP"][row],
             FontId::proportional(11.0),
-            if self.stage.isolated == Some(row) {
+            if self.stage.fitted() || self.stage.isolated == Some(row) {
                 ACID
             } else {
                 INK
             },
         );
+        let card = Rect::from_min_max(area.min + vec2(width, 0.0), area.max);
+        if row == 4 {
+            self.graphite_sampler(ui, card);
+        } else {
+            let scale = (card.width() / (1030.0 * WIDTH / 1280.0)).min(card.height() / ROWS[row].1);
+            let rack = Rack {
+                origin: card.min - vec2(14.0 * WIDTH / 1280.0 * scale, 0.0),
+                scale,
+            };
+            // egui combo boxes otherwise wrap long synth names into the rate controls.
+            if row < 2 {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                ui.style_mut().override_font_id =
+                    Some(FontId::proportional((14.0 * scale).clamp(10.0, 14.0)));
+            }
+            self.full_instrument(ui, rack, row, 0.0, ROWS[row].1);
+            if row < 2 {
+                self.graphite_sidechain(ui, rack.rect(858.0, 119.0, 176.0, 39.0), row);
+            }
+        }
     }
 
     fn name_control(&mut self, ui: &Ui, row: usize, rect: Rect) {
@@ -395,6 +447,8 @@ impl App {
         if name.double_clicked() {
             if self.stage.performance {
                 self.stage.detail = (self.stage.detail != Some(row)).then_some(row);
+            } else if self.stage.fitted() {
+                self.stage.toggle_focus(row);
             } else {
                 self.stage.isolate(row);
             }
@@ -570,6 +624,17 @@ impl App {
         if expanded {
             band.set_height((area.height() * 0.5 - 2.0).max(32.0));
         }
+        let rack = self.band_header(ui, row, band, expanded);
+        if expanded {
+            let quick = Rect::from_min_max(
+                pos2(band.left(), band.bottom() + 2.0),
+                area.max - vec2(3.0, 3.0),
+            );
+            self.quick_controls(ui, rack, row, quick);
+        }
+    }
+
+    fn band_header(&mut self, ui: &mut Ui, row: usize, band: Rect, expanded: bool) -> Rack {
         let w = band.width();
         let scale = (w / 816.0).clamp(0.86, 1.35);
         let rack = Rack {
@@ -582,7 +647,9 @@ impl App {
         let square = |offset: f32| {
             Rect::from_center_size(pos2(x + offset + ctl * 0.5, cy), Vec2::splat(ctl))
         };
-        let folded = if self.stage.performance {
+        let folded = if self.stage.fitted() {
+            self.stage.focus != Some(row)
+        } else if self.stage.performance {
             !expanded
         } else {
             self.stage.visible(row) == Size::Mini
@@ -592,11 +659,19 @@ impl App {
             rack,
             square(0.0),
             ("band-fold", row),
-            if folded { ">" } else { "−" },
+            if !folded {
+                "−"
+            } else if self.stage.fitted() {
+                "+"
+            } else {
+                ">"
+            },
             false,
         )
         .on_hover_text(if self.stage.performance {
             "Toggle quick controls"
+        } else if self.stage.fitted() {
+            "Expand this machine. Click − to return to all five sequencers."
         } else {
             "Cycle MINI / FULL / COMPACT"
         })
@@ -604,6 +679,11 @@ impl App {
         {
             if self.stage.performance {
                 self.stage.detail = folded.then_some(row);
+            } else if self.stage.fitted() {
+                self.stage.toggle_focus(row);
+                if row < 4 {
+                    self.panel.focus = row;
+                }
             } else {
                 self.stage.cycle(row);
             }
@@ -615,20 +695,26 @@ impl App {
         self.name_control(ui, row, name);
         let (title, sub) = self.strip_labels(row);
         let text = ui.painter().with_clip_rect(name);
-        let title_rect = Rect::from_center_size(name.center(), vec2(name.width(), 20.0));
-        let font = fitted_button_font(ui, title_rect, &title, 14.0 * scale, scale);
+        let font = fitted_button_font(
+            ui,
+            name,
+            &title,
+            (13.0 * scale).min(name.height() * 0.44),
+            scale,
+        );
+        let offset = (7.5 * scale).min(name.height() * 0.24);
         text.text(
-            name.left_center() - vec2(0.0, 6.0 * scale),
+            name.left_center() - vec2(0.0, offset),
             Align2::LEFT_CENTER,
             &title,
             font,
             INK,
         );
         text.text(
-            name.left_center() + vec2(0.0, 7.0 * scale),
+            name.left_center() + vec2(0.0, offset),
             Align2::LEFT_CENTER,
             sub,
-            FontId::proportional(10.0 * scale),
+            FontId::proportional((9.5 * scale).min(name.height() * 0.35)),
             DIM,
         );
 
@@ -755,13 +841,7 @@ impl App {
             ),
             reading,
         );
-        if expanded {
-            let quick = Rect::from_min_max(
-                pos2(band.left(), band.bottom() + 2.0),
-                area.max - vec2(3.0, 3.0),
-            );
-            self.quick_controls(ui, rack, row, quick);
-        }
+        rack
     }
 
     fn quick_controls(&mut self, ui: &mut Ui, rack: Rack, row: usize, rect: Rect) {
@@ -784,7 +864,42 @@ impl App {
                 dirty = true;
             }
             let view = slot.editing_synth();
-            if button(
+            if self.stage.fitted() && view {
+                if button(
+                    ui,
+                    rack,
+                    cell(2),
+                    (row, "fit-keys"),
+                    if slot.sequence_enabled {
+                        "SEQ + KEYS"
+                    } else {
+                        "KEYS ONLY"
+                    },
+                    !slot.sequence_enabled,
+                )
+                .on_hover_text("Switch between sequence + keyboard and keyboard only.")
+                .clicked()
+                {
+                    slot.sequence_enabled = !slot.sequence_enabled;
+                    dirty = true;
+                }
+            } else if self.stage.fitted() {
+                let id = format!("tb303_{}.wave", row + 1);
+                let wave = self.panel.switch(&id);
+                if button(
+                    ui,
+                    rack,
+                    cell(2),
+                    &id,
+                    if wave == 0 { "SAW" } else { "SQUARE" },
+                    false,
+                )
+                .midi_menu(ui, &id)
+                .clicked()
+                {
+                    self.panel.set_switch(&id, u8::from(wave == 0));
+                }
+            } else if button(
                 ui,
                 rack,
                 cell(2),
@@ -853,7 +968,7 @@ impl App {
             let region = cell(i + 3);
             let side = region.height().min(region.width() * 0.49);
             let dial = Rect::from_center_size(
-                region.left_center() + vec2(side * 0.5, 0.0),
+                region.left_center() + vec2(side * 0.5 + (region.width() - 2.0 * side) * 0.25, 0.0),
                 Vec2::splat(side),
             );
             let (id, label) = if synth {
@@ -1119,6 +1234,7 @@ mod tests {
         egui_extras::install_image_loaders(&ctx);
         let mut a = App::new(Panel::new(), None);
         a.studio.modern = true;
+        a.stage.scroll = true;
         a.studio.settings.synth_slots[1].enabled = true;
         a.studio.settings.synth_slots[1].edit_synth = Some(true);
         let raw = egui::RawInput {
@@ -1149,6 +1265,7 @@ mod tests {
         egui_extras::install_image_loaders(&ctx);
         let mut a = App::new(Panel::new(), None);
         a.studio.modern = true;
+        a.stage.scroll = true;
         a.studio.settings.synth_slots[1].enabled = true;
         a.studio.settings.synth_slots[1].edit_synth = Some(true);
         a.stage.rows = [Size::Compact; 5];
@@ -1187,8 +1304,12 @@ mod tests {
                 // Validate the actual GPU input, including idle macro and rumble arcs.
                 for primitive in ctx.tessellate(output.shapes, output.pixels_per_point) {
                     if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
-                        assert!(mesh.vertices.iter().all(|v| v.pos.is_finite() && v.uv.is_finite()),
-                            "invalid vertex at {size:?}, live={live}");
+                        assert!(
+                            mesh.vertices
+                                .iter()
+                                .all(|v| v.pos.is_finite() && v.uv.is_finite()),
+                            "invalid vertex at {size:?}, live={live}"
+                        );
                     }
                 }
             }

@@ -3,9 +3,11 @@
 
 mod acid;
 mod harmony;
+mod polymeter;
 mod rhythms;
 mod ui;
 
+pub use polymeter::Polymeter;
 use crate::model::Step303;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -406,6 +408,7 @@ pub fn drum_pattern(options: &Options, is808: bool, length: u8, seed: u64) -> Ve
 struct Change {
     row: usize,
     pattern: u8,
+    native_length: u8,
     before: Vec<u8>,
     after: Vec<u8>,
 }
@@ -432,6 +435,11 @@ pub struct Generator {
     /// TB A, TB B, SYN A, SYN B
     pub layers: [Layer; 4],
     pub answer_accents: bool,
+    pub polymeter: Polymeter,
+    /// Optional short sixteenth-note cycles in the polymeter generator.
+    pub synth_cycles: bool,
+    /// Polymeter locks for TR-808 and TR-909 respectively.
+    pub drum_locks: [bool; 2],
     pub open: bool,
     pub options: Options,
     pub(crate) seed: u64,
@@ -449,6 +457,9 @@ impl Default for Generator {
             options: Options::default(),
             layers: [Layer::default(); 4],
             answer_accents: true,
+            polymeter: Polymeter::default(),
+            synth_cycles: false,
+            drum_locks: [false; 2],
             seed,
             undo: None,
             notice: None,

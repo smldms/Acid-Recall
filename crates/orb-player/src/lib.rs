@@ -81,6 +81,7 @@
 pub mod clock;
 pub mod output;
 mod pads;
+pub use pads::{PadGrid, PadStatus};
 
 use std::sync::Arc;
 
@@ -531,6 +532,17 @@ impl Player {
         self.pad_control.send(mask, crush);
     }
 
+    /// Publish held levels and fresh press edges together. The callback clocks
+    /// attacks. Releases and the protected final mute bypass the grid.
+    pub fn stage_pads(&self, held: u16, strikes: u16, crush: f32, grid: PadGrid, latch: bool) {
+        self.pad_control.queue(held, strikes, crush, grid, latch);
+    }
+
+    /// The currently sounding pad mask and the armed mask on the audio thread.
+    pub fn pad_status(&self) -> PadStatus {
+        self.pad_control.status()
+    }
+
     /// A player whose current song is a new empty song (the song constructor, as the app's
     /// "Untitled song" before a song is opened), with the drum samples `samples` (`None`: silent
     /// drum machines).
@@ -853,7 +865,8 @@ impl Audio {
             self.follow_clock();
         }
         let faults = self.faults();
-        self.render_scene_blocks(count,offset);
+        let pad_tempo = self.current.frame.seq.globals.tempo;
+        let pad_start = self.render_scene_blocks(count,offset);
         if self.garbage.slots() > 0
             && let Some(studio) = &mut self.current.frame.studio
             && let Some(old) = studio.retired()
@@ -875,8 +888,9 @@ impl Audio {
         }
         self.pad_bus.process(
             &mut self.buf[..2 * count],
-            self.current.frame.seq.globals.tempo,
-            self.current.frame.seq.tick_pos(),
+            pad_tempo,
+            pad_start,
+            self.was_running,
         );
         self.pos = 0;
         self.buffer_len = count;
@@ -939,6 +953,8 @@ impl Audio {
                 self.switch(new);
             }
             self.current.halt();
+            self.was_running = false;
+            self.pad_bus.reset_transport();
             self.current.locate(target.max(0.0) as u32);
             self.current.play();
             self.midi_clock.generation = input.generation;
@@ -1004,7 +1020,13 @@ impl Audio {
     }
 
     fn apply(&mut self, c: Command) {
-        if matches!(&c,Command::Load(_)|Command::StopReset|Command::Stop|Command::Locate(_)|Command::StudioClear){self.stage_scene(None);self.was_running=false;}
+        if matches!(&c, Command::Load(_) | Command::StopReset | Command::Stop
+            | Command::Locate(_) | Command::StudioClear)
+        {
+            self.stage_scene(None);
+            self.was_running = false;
+            self.pad_bus.reset_transport();
+        }
         match c {
             Command::StudioClear => {
                 for channel in &mut self.current.frame.devices.channels[2..] {

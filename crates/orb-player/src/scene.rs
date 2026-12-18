@@ -1,10 +1,16 @@
 //! Single pending musical transaction, prepared on the control thread. Queue ownership
 //! and all old storage return through the normal garbage ring after the boundary.
 use super::{Audio, Command, Garbage, PatternShape, Player, Queued};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU32, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 #[derive(Default)]
 pub(super) struct Monitor {
+    // Only the control thread changes this value. A cancel must reach both
+    // pending and still-queued scenes, even with no free command slots.
+    epoch: AtomicU64,
     tick: AtomicU64,
     load: AtomicU32,
     peak: AtomicU32,
@@ -27,6 +33,7 @@ impl Monitor {
     }
 }
 pub struct Scene {
+    epoch: u64,
     at: u64,
     actions: std::collections::VecDeque<Queued>,
 }
@@ -52,9 +59,12 @@ impl Player {
         }
         (peak, p99, self.monitor.late.load(Relaxed))
     }
+    /// Invalidate every previously submitted scene, including one already
+    /// waiting on the audio thread. No command slot is needed.
     pub fn cancel_scene(&mut self) -> bool {
+        self.monitor.epoch.fetch_add(1, Release);
         self.collect_garbage();
-        self.commands.push(Queued::Scene(None)).is_ok()
+        true
     }
     pub fn schedule_scene(&mut self, at: u64, commands: Vec<Command>) -> bool {
         self.collect_garbage();
@@ -85,8 +95,9 @@ impl Player {
             return false;
         }
         let actions = commands.into_iter().map(Queued::from_command).collect();
+        let epoch = self.monitor.epoch.load(Relaxed);
         self.commands
-            .push(Queued::Scene(Some(Box::new(Scene { at, actions }))))
+            .push(Queued::Scene(Some(Box::new(Scene { epoch, at, actions }))))
             .is_ok()
     }
 }
@@ -96,19 +107,33 @@ impl Audio {
             self.throw(Garbage::Scene(old))
         }
     }
-    pub(super) fn render_scene_blocks(&mut self, count: usize, offset: usize) {
+    pub(super) fn render_scene_blocks(&mut self, count: usize, offset: usize) -> f64 {
         use orb_engine::frame::BLOCK;
         let running = self.current.playing();
         let delta = f64::from(self.current.frame.seq.globals.tempo) * orb_engine::seq::TEMPO_STEP;
+        if !running && self.was_running {
+            self.pad_bus.reset_transport();
+        }
         if !running || !self.was_running {
             self.live_tick = self.current.frame.seq.pos.max(0.);
         }
         self.was_running = running;
+        let start = self.live_tick;
         let end = if running {
             self.live_tick + delta * (count / BLOCK) as f64
         } else {
             self.live_tick
         };
+        // Return cancelled transactions intact to the control thread. With
+        // no retirement slot, keep ownership and retry on the next slice.
+        if self
+            .armed_scene
+            .as_ref()
+            .is_some_and(|s| s.epoch != self.monitor.epoch.load(Acquire))
+            && self.garbage.slots() > 0
+        {
+            self.stage_scene(None);
+        }
         let mut split = count;
         if let Some(pending) = self.armed_scene.as_ref()
             && pending.at as f64 <= end
@@ -128,8 +153,12 @@ impl Audio {
         }
         if split < count {
             if let Some(mut pending) = self.armed_scene.take() {
-                while let Some(action) = pending.actions.pop_front() {
-                    self.apply_queued(action);
+                // Cancellation can arrive while rendering the portion before
+                // the boundary. Decide once for the whole transaction.
+                if pending.epoch == self.monitor.epoch.load(Acquire) {
+                    while let Some(action) = pending.actions.pop_front() {
+                        self.apply_queued(action);
+                    }
                 }
                 self.throw(Garbage::Scene(pending));
             }
@@ -141,5 +170,6 @@ impl Audio {
         }
         self.live_tick = end;
         self.monitor.tick.store(end as u64, Relaxed);
+        start
     }
 }

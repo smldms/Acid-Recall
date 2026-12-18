@@ -11,6 +11,14 @@ pub const PRESETS: [(&str, [f32; 6]); 8] = [
     ("Freetek", [0.57, 0.23, 0.62, 0.76, 0.92, 0.28]),
     ("Apocalypse", [0.62, 0.85, 0.70, 1.0, 0.90, 0.82]),
 ];
+/// Index 0 on the cadence selector is the original diffuse return.
+/// The four rhythm settings can also be used with any of the legacy patches.
+pub const GROOVES: [(&str, [f32; 6]); 4] = [
+    ("Gallop", [0.78, 0.68, 0.26, 0.52, 0.90, 0.16]),
+    ("Triplet", [0.74, 0.67, 0.29, 0.45, 0.82, 0.22]),
+    ("Offbeat", [0.71, 0.40, 0.18, 0.39, 0.86, 0.10]),
+    ("Forge", [0.72, 0.88, 0.51, 0.86, 0.92, 0.30]),
+];
 pub const KNOBS: [&str; 6] = ["depth", "length", "tone", "dirt", "pump", "width"];
 pub const DIVISIONS: [&str; 4] = ["1/4", "1/2", "1", "2"];
 
@@ -20,7 +28,12 @@ pub struct Rumble {
     pub enabled: bool,
     /// 0/1 = TR-808/TR-909, 2 = both, 3..=10 = isolated sampler lane.
     pub source: u8,
+    // Explicit field defaults keep existing projects and USER entries on their
+    // original free/synced diffuse return when deserializing pre-groove data.
+    #[serde(default)]
     pub sync: bool,
+    #[serde(default)]
+    pub cadence: u8,
     pub values: [f32; 6],
 }
 
@@ -29,8 +42,9 @@ impl Default for Rumble {
         Self {
             enabled: false,
             source: 1,
-            sync: false,
-            values: PRESETS[1].1,
+            sync: true,
+            cadence: 1,
+            values: GROOVES[0].1,
         }
     }
 }
@@ -39,8 +53,22 @@ impl Rumble {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
+    /// Choose a factory sound without changing the source or bypass state.
+    pub fn apply_groove(&mut self, cadence: u8) {
+        if let Some(index) = cadence.checked_sub(1)
+            && let Some((_, values)) = GROOVES.get(usize::from(index))
+        {
+            self.cadence = cadence;
+            self.sync = true;
+            self.values = *values;
+        }
+    }
+
     pub fn sanitize(&mut self) {
         self.source = self.source.min(10);
+        if self.cadence as usize > GROOVES.len() {
+            self.cadence = 0;
+        }
         for x in &mut self.values {
             *x = if x.is_finite() {
                 x.clamp(0.0, 1.0)
@@ -65,7 +93,118 @@ impl Rumble {
 
 const LENGTHS: [usize; 4] = [1061, 1429, 1879, 2371];
 
+// Three sixteenth positions and a pair of eighth triplets relative to the
+// actual BD attack. 3/4 beat at the minimum 20 BPM is 99,225 samples.
+const DELAY_SIZE: usize = 1 << 17;
+const WEIGHTS: [[f32; 5]; GROOVES.len() + 1] = [
+    // 1/4  1/3  1/2   2/3   3/4 beat
+    [0.0; 5],
+    [0.48, 0.0, 1.00, 0.0, 0.69],
+    [0.0, 0.88, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0, 0.0],
+    [0.96, 0.0, 0.0, 0.76, 0.0],
+];
+
+/// Feed-forward only. No oscillator, free-running trigger or feedback path.
+/// The same filtered kick drives all five taps, so changing groove does not
+/// clear the tail, restart the clock or allocate in the audio callback.
+struct Roll {
+    line: Box<[f32]>,
+    cursor: usize,
+    offsets: [usize; 5],
+    previous: [usize; 5],
+    fade: f32,
+    gains: [f32; 5],
+    amount: f32,
+    follower: f32,
+    pulse: f32,
+    duck: f32,
+    hp: f32,
+    lp: f32,
+}
+
+impl Default for Roll {
+    fn default() -> Self {
+        Self {
+            line: vec![0.0; DELAY_SIZE].into_boxed_slice(),
+            cursor: 0,
+            offsets: [0; 5],
+            previous: [0; 5],
+            fade: 1.0,
+            gains: [0.0; 5],
+            amount: 0.0,
+            follower: 0.0,
+            pulse: 0.0,
+            duck: 0.0,
+            hp: 0.0,
+            lp: 0.0,
+        }
+    }
+}
+
+impl Roll {
+    fn prepare(&mut self, bpm: f32) -> f32 {
+        let beat = 44_100.0 * 60.0 / bpm.clamp(20.0, 500.0);
+        // Keep both read heads stationary during a tempo edit to avoid a pitch sweep.
+        let offsets = [3., 4., 6., 8., 9.].map(|n| (beat * n / 12.0).round() as usize);
+        if self.fade >= 1.0 && self.offsets != offsets {
+            if self.offsets[0] != 0 {
+                self.previous = self.offsets;
+                self.fade = 0.0;
+            }
+            self.offsets = offsets;
+        }
+        (-1.0 / (0.145 * beat).clamp(800.0, 4900.0)).exp()
+    }
+
+    fn sample(&mut self, dry: f32, cadence: usize, release: f32, tone: f32, dirt: f32) -> f32 {
+        // Compare the rectified signal with a slower envelope. A long ringing
+        // bass drum mustn't hold the ducker closed or smear successive taps.
+        let level = dry.abs();
+        self.follower +=
+            (level - self.follower) * if level > self.follower { 0.002 } else { 0.0002 };
+        self.pulse =
+            (self.pulse * release).max(((level - 1.65 * self.follower) * 40.0).clamp(0.0, 1.0));
+        self.duck += 0.06 * ((1.55 * self.pulse).min(1.0) - self.duck);
+        // Shape the body before delaying it. Remove DC and take the click
+        // out before soft saturation. Stereo width only applies to the room.
+        self.hp += 0.00356 * (dry * self.pulse - self.hp);
+        self.lp += (0.013 + 0.043 * tone * tone) * (dry * self.pulse - self.hp - self.lp);
+        for state in [
+            &mut self.follower,
+            &mut self.pulse,
+            &mut self.duck,
+            &mut self.hp,
+            &mut self.lp,
+        ] {
+            if state.abs() < 1e-16 {
+                *state = 0.0;
+            }
+        }
+        self.line[self.cursor] = self.lp;
+        smooth(&mut self.amount, if cadence == 0 { 0.0 } else { 1.0 });
+        let mut sum = 0.0;
+        for (i, (gain, target)) in self.gains.iter_mut().zip(WEIGHTS[cadence]).enumerate() {
+            if *gain == 0.0 && target == 0.0 {
+                continue;
+            }
+            smooth(gain, target);
+            let tap = |delay| self.line[self.cursor.wrapping_sub(delay) & (DELAY_SIZE - 1)];
+            let mut s = tap(self.offsets[i]);
+            if self.fade < 1.0 {
+                s += (1.0 - self.fade) * (tap(self.previous[i]) - s);
+            }
+            sum += s * *gain;
+        }
+        self.fade = (self.fade + 1.0 / 256.0).min(1.0);
+        self.cursor = (self.cursor + 1) & (DELAY_SIZE - 1);
+        let push = sum * (2.5 + 9.0 * dirt);
+        push / ((1.0 + push.abs()) * (1.0 + 0.85 * dirt))
+    }
+}
+
 pub(super) struct Return {
+    roll: Roll,
     // Buffers have disjoint fixed lengths. Feedback is an orthogonal reflection
     // followed by a strictly contracting gain per delay line and a damping pole.
     lines: [Box<[f32]>; 4],
@@ -87,6 +226,7 @@ pub(super) struct Return {
 impl Default for Return {
     fn default() -> Self {
         Self {
+            roll: Roll::default(),
             lines: LENGTHS.map(|n| vec![0.0; n].into_boxed_slice()),
             index: [0; 4],
             damp: [0.0; 4],
@@ -142,6 +282,8 @@ impl Return {
             target[0] = 0.0;
             self.tail = self.tail.saturating_sub(64);
         }
+        let cadence = usize::from(settings.cadence).min(GROOVES.len());
+        let roll_release = self.roll.prepare(self.bpm);
         let decay = settings.length_ms(self.bpm).clamp(40.0, 6000.0);
         let feedback = LENGTHS.map(|n| (-6.907755 * n as f32 / (decay * 44.1)).exp().min(0.97));
         let release = (-1.0 / (44.1 * (decay * 0.20).clamp(30.0, 290.0))).exp();
@@ -204,7 +346,11 @@ impl Return {
                 side -= *low;
             }
             let side = width * side / (1.0 + 2.0 * side.abs());
-            let wet = depth * (1.0 - pump * self.envelope) * 0.75;
+            let pulse = self.roll.sample(dry, cadence, roll_release, tone, dirt);
+            let amount = self.roll.amount;
+            let mid = mid * (1.0 - 0.42 * amount) + pulse;
+            let duck = self.envelope + amount * (self.roll.duck - self.envelope);
+            let wet = depth * (1.0 - pump * duck) * 0.75;
             if wet > 0.0 {
                 for (out, add) in [(&mut left[j], mid + side), (&mut right[j], mid - side)] {
                     // Leave the direct signal untouched, only spend the available headroom.
@@ -225,14 +371,111 @@ mod tests {
             enabled: true,
             sync: true,
             source: 255,
+            cadence: 255,
             values: [f32::NAN; 6],
         };
         r.sanitize();
         assert_eq!(r.source, 10);
+        assert_eq!(r.cadence, 0);
         assert_eq!(r.values, [0.; 6]);
         for i in 0..4 {
             r.values[1] = i as f32 / 3.0;
             assert_eq!(r.length_ms(150.0), 100.0 * (1 << i) as f32);
+        }
+    }
+
+    #[test]
+    fn old_projects_stay_diffuse_and_new_grooves_leave_routing_alone() {
+        let old = serde_json::json!({
+            "enabled": true, "source": 10, "values": PRESETS[1].1, "sync": false
+        });
+        let mut r: Rumble = serde_json::from_value(old).unwrap();
+        assert_eq!((r.cadence, r.sync, r.values), (0, false, PRESETS[1].1));
+        assert_eq!(Rumble::default().cadence, 1);
+        for (i, (_, values)) in GROOVES.into_iter().enumerate() {
+            r.apply_groove(i as u8 + 1);
+            assert_eq!(r.values, values);
+            assert!(r.enabled && r.sync && r.source == 10);
+            let restored: Rumble =
+                serde_json::from_value(serde_json::to_value(r).unwrap()).unwrap();
+            assert_eq!(restored, r);
+        }
+    }
+
+    #[test]
+    fn cadence_follows_each_actual_kick_even_between_beats() {
+        // A single off-grid impulse should get exactly the expected feed-forward
+        // attacks. No ghost at time zero when the tempo is first assigned.
+        for bpm in [20., 135., 150., 160., 500.] {
+            let beat = 44_100.0_f32 * 60.0 / bpm;
+            for (cadence, slots) in [
+                (0, &[][..]),
+                (1, &[3, 6, 9][..]),
+                (2, &[4, 8][..]),
+                (3, &[6][..]),
+                (4, &[3, 8][..]),
+            ] {
+                let mut roll = Roll::default();
+                let release = roll.prepare(bpm);
+                let mut previous = 0.0;
+                let mut attacks = Vec::new();
+                for i in 0..beat.ceil() as usize + 139 {
+                    let dry = if i == 139 { 0.5 } else { 0.0 };
+                    let out = roll.sample(dry, cadence, release, 0.3, 0.5);
+                    if (out - previous).abs() > 0.005 {
+                        attacks.push(i);
+                    }
+                    previous = out;
+                }
+                let expected: Vec<_> = slots
+                    .iter()
+                    .map(|&n| 139 + (beat * n as f32 / 12.0).round() as usize)
+                    .collect();
+                assert_eq!(attacks, expected, "tempo {bpm} cadence {cadence}");
+            }
+        }
+    }
+
+    #[test]
+    fn gallop_builds_weight_between_kicks_and_protects_the_downbeat() {
+        const BEAT: usize = 17_640; // 150 BPM
+        fn wet(r: Rumble) -> Vec<f32> {
+            let mut dsp = Return {
+                bpm: 150.0,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            for offset in (0..4 * BEAT).step_by(64) {
+                dsp.bd[1] = std::array::from_fn(|j| {
+                    let t = ((offset + j) % BEAT) as f32 / 44_100.0;
+                    let phase =
+                        std::f32::consts::TAU * (51.0 * t + 2.7 * (1.0 - (-74.0 * t).exp()));
+                    0.43 * (1.8 * phase.sin()).tanh() * (-9.0 * t).exp()
+                });
+                let mut l = [0.0; 64];
+                let mut right = l;
+                dsp.mix(&r, &[[0.; 64]; 8], 1.0, &mut l, &mut right);
+                out.extend(l);
+            }
+            out[3 * BEAT..4 * BEAT].to_vec()
+        }
+        let rms = |xs: &[f32]| (xs.iter().map(|x| x * x).sum::<f32>() / xs.len() as f32).sqrt();
+        let gallop = wet(Rumble {
+            enabled: true,
+            ..Default::default()
+        });
+        let bunker = wet(Rumble {
+            enabled: true,
+            sync: false,
+            cadence: 0,
+            values: PRESETS[1].1,
+            ..Default::default()
+        });
+        assert!(rms(&gallop[BEAT / 4..]) > 1.5 * rms(&bunker[BEAT / 4..]));
+        let attack = rms(&gallop[..BEAT / 12]);
+        for i in [1, 2, 3] {
+            let start = BEAT * i / 4;
+            assert!(rms(&gallop[start..start + BEAT / 12]) > 5.0 * attack);
         }
     }
 
@@ -292,6 +535,7 @@ mod tests {
             if i < 1000 {
                 r.values = PRESETS[(i / 10) % 8].1;
                 r.source = (i % 3) as u8;
+                r.cadence = (i / 17 % 5) as u8;
                 dsp.bpm = [135., 150., 160.][i % 3];
                 r.sync = i % 2 == 0;
             } else if i == 4900 {

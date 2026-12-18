@@ -130,7 +130,7 @@ impl Snapshot {
         }
         Ok(())
     }
-    fn audio_settings(&self, live: &Settings) -> Settings {
+    pub(crate) fn audio_settings(&self, live: &Settings) -> Settings {
         let mut s = self.settings.clone();
         s.drum_patterns = live.drum_patterns.clone();
         for row in 2..4 {
@@ -145,7 +145,7 @@ impl Snapshot {
         }
         s
     }
-    fn native(&self, row: usize) -> Vec<u8> {
+    pub(crate) fn native(&self, row: usize) -> Vec<u8> {
         let mut p = self.patterns[row][..if row < 2 { 98 } else { 194 }].to_vec();
         p[1] = p[1].min(16);
         p
@@ -181,7 +181,7 @@ impl App {
                 l.live_tick() as i64
             })
     }
-    fn resources(&self) -> [u64; 9] {
+    pub(crate) fn resources(&self) -> [u64; 9] {
         std::array::from_fn(|i| {
             self.assets_cache.fingerprint(
                 i,

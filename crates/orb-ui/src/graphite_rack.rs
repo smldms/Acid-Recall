@@ -27,6 +27,10 @@ const ROWS: [(f32, f32); 4] = [
     (700.0, 250.0),
 ];
 const MACHINES: [&str; 4] = ["TB-303 A", "TB-303 B", "TR-808", "TR-909"];
+const DRUM_NAMES: [[&str; 12]; 2] = [
+    ["AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH"],
+    ["AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CC", "RC"],
+];
 const NOTES: [&str; 13] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C+",
 ];
@@ -618,7 +622,6 @@ impl App {
     fn rack_transport(&mut self, ui: &mut Ui, rack: Rack) {
         rack.card(ui, rack.rect(14.0, 10.0, 1252.0, 60.0));
         rack.text(ui, 24.0, 32.0, 18.0, "ACID RECALL", INK);
-        rack.text(ui, 25.0, 53.0, 8.0, "GRAPHITE STUDIO", DIM);
         self.stage_buttons(ui, rack);
         for (i, (id, label, on)) in [
             ("transport.play", "PLAY", self.panel.transport.playing),
@@ -887,6 +890,19 @@ impl App {
                 rack.rect(241.0 + i as f32 * 96.0, y + 40.0, 55.0, 64.0),
             );
         }
+        self.tb_steps(ui, rack, row, false, |step| {
+            rack.rect(224.0 + step as f32 * 38.0, y + 126.0, 34.0, 27.0)
+        });
+    }
+
+    fn tb_steps(
+        &mut self,
+        ui: &mut Ui,
+        rack: Rack,
+        row: usize,
+        show_hits: bool,
+        step_rect: impl Fn(usize) -> Rect,
+    ) {
         let pattern = self.panel.rows[row].pattern;
         let length = usize::from(self.panel.rows[row].len[pattern as usize]);
         for step in 0..16 {
@@ -897,23 +913,37 @@ impl App {
             } else {
                 NOTES[usize::from(note.note.min(12))]
             };
-            let rect = rack.rect(224.0 + step as f32 * 38.0, y + 126.0, 34.0, 27.0);
-            let response = button(ui, rack, rect, (row, "tb-step", step), label, selected)
+            let rect = step_rect(step);
+            let lit = if show_hits { !note.rest } else { selected };
+            let response = button(ui, rack, rect, (row, "tb-step", step), label, lit)
                 .on_hover_text(format!(
-                    "Step {:02}: {label}\nAccent: {} / Slide: {}\nRight-click to edit",
+                    "Step {:02}: {label}\nAccent: {} / Slide: {}\n\
+                     Double-click for rest · Right-click to edit",
                     step + 1,
                     if note.accent { "on" } else { "off" },
                     if note.slide { "on" } else { "off" },
                 ));
+            if show_hits && selected {
+                ui.painter().rect_stroke(
+                    rect,
+                    3.0,
+                    Stroke::new(1.5, INK),
+                    egui::StrokeKind::Inside,
+                );
+            }
             if step >= length {
                 ui.painter()
                     .rect_filled(rect, 3.0 * rack.scale, Color32::from_black_alpha(155));
             }
             if self.panel.playing_step303[row] == Some(step) {
+                let offset = if show_hits { 2.0 } else { 5.0 * rack.scale };
                 ui.painter().rect_filled(
-                    rack.rect(225.0 + step as f32 * 38.0, y + 120.0, 32.0, 2.0),
+                    Rect::from_center_size(
+                        rect.center_top() - Vec2::new(0.0, offset),
+                        Vec2::new(rect.width() * 32.0 / 34.0, 2.0 * rack.scale),
+                    ),
                     0.0,
-                    ACID,
+                    if show_hits { INK } else { ACID },
                 );
             }
             if note.accent {
@@ -922,7 +952,7 @@ impl App {
                     Align2::LEFT_BOTTOM,
                     "A",
                     FontId::proportional(8.0 * rack.scale),
-                    if selected { Color32::BLACK } else { ACID },
+                    if lit { Color32::BLACK } else { ACID },
                 );
             }
             if note.slide {
@@ -931,7 +961,7 @@ impl App {
                     Align2::RIGHT_BOTTOM,
                     "S",
                     FontId::proportional(8.0 * rack.scale),
-                    if selected { Color32::BLACK } else { ACID },
+                    if lit { Color32::BLACK } else { ACID },
                 );
             }
             if response.clicked() || response.secondary_clicked() {
@@ -985,15 +1015,7 @@ impl App {
     }
 
     fn rack_tr(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32) {
-        let names = if row == 2 {
-            [
-                "AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH",
-            ]
-        } else {
-            [
-                "AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CC", "RC",
-            ]
-        };
+        let names = DRUM_NAMES[row - 2];
         for (i, name) in names.into_iter().enumerate() {
             let section = if row == 2 { "tr808" } else { "tr909" };
             let voices = if row == 2 { &VOICES_808 } else { &VOICES_909 };
@@ -1104,6 +1126,20 @@ impl App {
         }
         let length = self.drum_length(row);
         let page = self.rack_drum_pages(ui, rack, row, y, length);
+        self.drum_steps(ui, rack, row, page, |step| {
+            rack.rect(224.0 + step as f32 * 38.0, y + 226.0, 34.0, 19.0)
+        });
+    }
+
+    fn drum_steps(
+        &mut self,
+        ui: &mut Ui,
+        rack: Rack,
+        row: usize,
+        page: usize,
+        step_rect: impl Fn(usize) -> Rect,
+    ) {
+        let length = self.drum_length(row);
         for step in 0..16 {
             let global_step = page * 16 + step;
             let instrument = if row == 2 {
@@ -1112,7 +1148,7 @@ impl App {
                 self.panel.inst909
             };
             let value = self.drum_step(row, instrument, global_step);
-            let rect = rack.rect(224.0 + step as f32 * 38.0, y + 226.0, 34.0, 19.0);
+            let rect = step_rect(step);
             let response = button(
                 ui,
                 rack,

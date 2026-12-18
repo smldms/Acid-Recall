@@ -202,6 +202,9 @@ impl Voice {
 /// A TB-303.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tb303 {
+    /// Studio pattern mode starts a newly selected short loop at its own downbeat.
+    studio_tick: Option<i32>,
+    studio_origin: i32,
     /// `+4` (CDevice): the tick of the bar the pattern started at (song mode).
     pub pat_start: i32,
     /// `+0x30`: the pattern-mode parameter copy.
@@ -282,6 +285,8 @@ impl Tb303 {
             }
         }
         Tb303 {
+            studio_tick: None,
+            studio_origin: 0,
             pat_start: 0,
             params: DEFAULT_PARAMS,
             patterns,
@@ -550,13 +555,38 @@ impl SongDevice for Tb303 {
 
     /// Slot 1, 0x100253A0.
     fn step(&mut self, tick: i32, shuffled: i32, _tempo: i32) {
+        let pending = self.live[PATTERN];
+        let short_switch = self.studio_tick.filter(|_| {
+            pending != self.cur_pattern
+                && (self.pattern(self.cur_pattern)[1] < 16 || self.pattern(pending)[1] < 16)
+        });
+        if short_switch
+            .is_some_and(|previous| crate::frame::studio_bar_edge(previous, tick, self.wrapped))
+        {
+            // Derive both shuffle and step from the new loop. An old gate or
+            // an identical last-step index must not suppress the first attack.
+            self.cur_pattern = pending;
+            self.pat_start = Self::bar_of(tick);
+            self.studio_origin = self.pat_start;
+            self.wrapped = true;
+            if self.gate_off >= 0 {
+                self.note_off();
+                self.gate_off = -1;
+            }
+        }
         let pat = self.cur_pattern;
         let (shuffle, len) = {
             let p = self.pattern(pat);
             (p[0], p[1])
         };
         let t = if shuffle != 0 { shuffled } else { tick };
-        let base = if self.song_mode { self.pat_start } else { 0 };
+        let base = if self.song_mode {
+            self.pat_start
+        } else if len < 16 && self.studio_tick.is_some() {
+            self.studio_origin
+        } else {
+            0
+        };
         let period = 48 * len as u32;
         if period == 0 {
             // `div` by zero in the original; no file has a pattern of length 0
@@ -596,7 +626,7 @@ impl SongDevice for Tb303 {
         if s16 == 0 {
             // the bar line: the pending pattern and the enable flag
             let p = self.live[PATTERN];
-            if p != self.cur_pattern {
+            if p != self.cur_pattern && short_switch.is_none() {
                 self.pat_start = 768 * (tick / 768);
                 self.cur_pattern = p;
                 pat = p;
@@ -617,6 +647,7 @@ impl SongDevice for Tb303 {
     /// Slot 2, 0x100255E0: the argument is not read; the bar of the song's position, the pending
     /// pattern and the enable flag.
     fn relocate(&mut self, _tick: i32, now: i32) {
+        self.studio_origin = 0;
         self.pat_start = Self::bar_of(now);
         if self.live[PATTERN] != self.cur_pattern {
             self.cur_pattern = self.live[PATTERN];
@@ -728,6 +759,13 @@ impl SongDevice for Tb303 {
     }
 }
 impl ChannelDevice for Tb303 {
+    fn set_studio_tick(&mut self, previous: Option<i32>) {
+        self.studio_tick = previous;
+        if previous.is_none() {
+            self.studio_origin = 0;
+        }
+    }
+
     fn gate_open(&self) -> bool {
         self.gate != 0.0 && self.enabled != 0
     }

@@ -7,7 +7,7 @@ use orb_engine::studio::{
 use orb_player::Command;
 
 pub(crate) mod acid;
-use orb_engine::studio::rumble::KNOBS;
+use orb_engine::studio::rumble::{GROOVES, KNOBS};
 
 pub(crate) fn registered_controls() -> &'static [(String, String)] {
     static CONTROLS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
@@ -19,7 +19,7 @@ pub fn controls() -> Vec<(String, String)> {
     for index in 1..=5 {
         out.push((format!("studio.filter{index}"), format!("Machine {index} / Filter")));
     }
-    for id in KNOBS.into_iter().chain(["source", "enabled", "sync"]) {
+    for id in KNOBS.into_iter().chain(["source", "enabled", "sync", "cadence"]) {
         out.push((format!("studio.rumble.{id}"), format!("Kick Rumble / {id}")));
     }
     for (row, slot) in ["A", "B"].iter().enumerate() {
@@ -218,6 +218,7 @@ fn value(settings: &Settings, id: &str) -> f64 {
             "enabled" => f64::from(u8::from(r.enabled)),
             "sync" => f64::from(u8::from(r.sync)),
             "source" => f64::from(r.source) / 10.0,
+            "cadence" => f64::from(r.cadence) / GROOVES.len() as f64,
             _ => KNOBS.iter().position(|&n| n == name).map_or(0.0, |i| f64::from(r.values[i])),
         };
     }
@@ -357,6 +358,7 @@ impl App {
                     "enabled" => s.rumble.enabled = raw >= 64,
                     "sync" => s.rumble.sync = raw >= 64,
                     "source" => s.rumble.source = (v * 10.0).round() as u8,
+                    "cadence" => s.rumble.cadence = (v * GROOVES.len() as f64).round() as u8,
                     _ => if let Some(i) = KNOBS.iter().position(|&n| n == name) {
                         s.rumble.values[i] = v as f32;
                     },
@@ -517,8 +519,13 @@ impl App {
                     .adopt(id, (v.clamp(0.0, 1.0) * 127.0).round() as i32);
                 continue;
             }
-            if id == "studio.rumble.source"
-                && self.panel.value(id).is_some_and(|v| (f64::from(v)*10.0/127.0).round() as u8 == s.rumble.source)
+            let discrete = match id.as_str() {
+                "studio.rumble.source" => Some((10.0, s.rumble.source)),
+                "studio.rumble.cadence" => Some((GROOVES.len() as f64, s.rumble.cadence)),
+                _ => None,
+            };
+            if let Some((steps, current)) = discrete
+                && self.panel.value(id).is_some_and(|v| (f64::from(v)*steps/127.0).round() as u8 == current)
             { continue; }
             if let Some((i, name)) = lane_field(id)
                 && let Some(raw) = self.panel.value(id)
@@ -690,6 +697,13 @@ mod tests {
             assert_eq!(app.panel.value("studio.rumble.source"), Some(cc));
         }
         assert_eq!(app.studio.settings.rumble.source, 10);
+        let patch = app.studio.settings.rumble.values;
+        for cc in 0..=127 {
+            move_cc(&mut app, &mut router, "studio.rumble.cadence", cc, cc > 0);
+            assert_eq!(app.panel.value("studio.rumble.cadence"), Some(cc));
+        }
+        assert_eq!(app.studio.settings.rumble.cadence, 4);
+        assert_eq!(app.studio.settings.rumble.values, patch);
         move_cc(&mut app, &mut router, "studio.rumble.depth", 127, false);
         assert_eq!(app.studio.settings.rumble.values[0], 1.0);
     }
@@ -728,7 +742,7 @@ mod tests {
 
     #[test]
     fn all_studio_controls_are_registered_with_correct_midi_behavior() {
-        assert_eq!(controls().len(), 249 + 9 + 5 + 2 * acid::FIELDS.len());
+        assert_eq!(controls().len(), 249 + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
         let panel = Panel::new();
         for (id, _) in controls() {
             assert!(kind(&id).is_some(), "{id}");

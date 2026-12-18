@@ -71,6 +71,8 @@ jobs:
           $out = New-Item -ItemType Directory -Path acidsynth-preview
           Copy-Item target/release/OpenRB-338.exe "$out/ACID-RECALL-V2-Preview.exe"
           if (Test-Path assets/demos/Low-Orbit.recall) { Copy-Item assets/demos/Low-Orbit.recall "$out/Low-Orbit.recall" }
+          Copy-Item assets/demos/Foundry-140.recall "$out/Foundry-140.recall"
+          Copy-Item docs/Foundry-140-Live-FR.md "$out/Foundry-140-Live-FR.md"
           Copy-Item assets/demos/Bunker-150.recall "$out/Bunker-150.recall"
           Copy-Item docs/graphics-startup.md "$out/README-GRAPHICS.md"
           Copy-Item docs/stage-preview.md,docs/kick-rumble.md,docs/stage-soak.md -Destination $out.FullName
@@ -83,10 +85,13 @@ jobs:
         if: hashFiles('assets/demos/Low-Orbit.recall') != ''
         shell: pwsh
         run: |
-          foreach ($view in @('Low-Orbit','performance','synth','chord')) {
+          foreach ($view in @('Foundry-Studio','Foundry-Performance','Low-Orbit','performance','synth','chord')) {
             $shot = "acidsynth-preview/$view.png"
             $flags = @('--size','1600x1000','--ppp','1','--screenshot',$shot)
-            if ($view -eq 'Low-Orbit') {
+            if ($view -like 'Foundry-*') {
+              $flags = @('--size','1366x768','--ppp','1','--screenshot',$shot,'assets/demos/Foundry-140.recall')
+              if ($view -eq 'Foundry-Performance') { $flags += @('--studio-view','performance') }
+            } elseif ($view -eq 'Low-Orbit') {
               $flags += 'assets/demos/Low-Orbit.recall'
             } else {
               $flags += @('--demo','--studio-view',$view)

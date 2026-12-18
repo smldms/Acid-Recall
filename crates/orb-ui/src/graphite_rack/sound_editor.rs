@@ -4,7 +4,7 @@ use super::{ACID, App, BORDER, DIM, INK, Ui, egui};
 use crate::midi::MidiMenu;
 use crate::user_bank::{Sound, UserBank};
 use egui::{Color32, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
-use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS};
+use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START};
 use orb_engine::studio::acid_synth::{LFO_DIVISIONS, Patch, Slot};
 use std::f32::consts::{PI, TAU};
 
@@ -313,11 +313,12 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
     let mut selected = None;
     let preset_id = target(row, "preset");
     Frame::new().fill(PANEL).inner_margin(Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
-        ui.columns(3, |columns| {
+        ui.columns(4, |columns| {
             for (column, (start, end, title)) in columns.iter_mut().zip([
                 (0, EXPERIMENTAL_START, "Factory"),
                 (EXPERIMENTAL_START, INDUSTRIAL_START, "Experimental"),
-                (INDUSTRIAL_START, PRESETS.len(), "Industrial"),
+                (INDUSTRIAL_START, RAW_START, "Industrial"),
+                (RAW_START, PRESETS.len(), "Raw"),
             ]) {
                 column.strong(title);
                 egui::ScrollArea::vertical().id_salt(("preset-bank", row, start))
@@ -648,7 +649,7 @@ mod tests {
     fn primary_click_selects_factory_and_experimental_presets_in_edit_sound() {
         let ctx = egui::Context::default();
         let mut slot = Slot::default();
-        for index in [1, EXPERIMENTAL_START] {
+        for index in [1, EXPERIMENTAL_START, RAW_START] {
             let labels = panel_frame(&ctx, &mut slot, vec![]).0;
             let current = PRESETS[usize::from(slot.preset)].0;
             click(&ctx, &mut slot, position(&labels, current));

@@ -433,6 +433,21 @@ fn compact_compressor_and_reverb_buttons_have_independent_click_regions() {
         output.textures_delta.clear();
     };
     draw(Vec::new());
+    // Open the detailed rack through the real toolbar before testing its insert buttons.
+    let layout = egui::Id::unique(("graphite-button", ("studio-layout", 1_usize)));
+    let pos = ctx.read_response(layout).expect("RACK switch must be visible").interact_rect.center();
+    for pressed in [true, false] {
+        draw(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    draw(Vec::new());
     // Resolve the live hit areas after the fixed Recall Unit and folding rail.
     let route = |i: usize| ctx.read_response(egui::Id::unique(("graphite-button", (0usize, "route", i))))
         .expect("first strip route must be visible").interact_rect;

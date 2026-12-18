@@ -14,6 +14,7 @@ const HYBRID_SYNTH_MAGIC: &[u8; 8] = b"ORB338S5";
 const BAR_RATE_MAGIC: &[u8; 8] = b"ORB338S6";
 const MODULAR_RACK_MAGIC: &[u8; 8] = b"ORB338S7";
 const PERFORMANCE_MAGIC: &[u8;8]=b"ORB338S8";
+const CYCLES_MAGIC: &[u8; 8] = b"ORB338S9";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
@@ -130,7 +131,21 @@ impl Project {
                 let p=slot.patch;
                 slot.preset>=36 || p.mono || p.compensated || p.glide!=0. || p.macro_ranges!=orb_engine::studio::acid_synth::Patch::INIT.macro_ranges
             });
-        let version = if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
+        // Older players silently turn short cycles into 16 steps, drop scene
+        // names and replace the rhythmic return with the legacy rumble.
+        let requires_cycles = |s: &Settings| {
+            use orb_engine::studio::{acid_presets::RAW_START, acid_synth::PhraseLength};
+            s.rumble.cadence != 0 && !s.rumble.is_default()
+                || s.synth_slots.iter().any(|slot| {
+                    usize::from(slot.preset) >= RAW_START
+                        || matches!(slot.length, PhraseLength::Steps(1..=15))
+                })
+        };
+        let cycles = requires_cycles(&self.metadata.settings)
+            || self.metadata.live_patterns.has_short_cycles()
+            || self.metadata.scenes.has_names()
+            || self.metadata.scenes.snapshots().any(|s| requires_cycles(&s.settings));
+        let version = if cycles { CYCLES_MAGIC } else if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
         let mut out = version.to_vec();
         let metadata = toml::to_string(&self.metadata).map_err(|e| e.to_string())?;
         if metadata.len() > MAX_METADATA_BYTES {
@@ -158,12 +173,12 @@ impl Project {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC]
+        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC]
             .iter().any(|magic| bytes.starts_with(&magic[..]))
         {
-            return Err("Not a supported Studio project (expected ORB338S2 through ORB338S8)".into());
+            return Err("Not a supported Studio project (expected ORB338S2 through ORB338S9)".into());
         }
-        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC);
+        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC);
         let mut bytes = &bytes[8..];
         let mut metadata: Metadata = toml::from_str(
             std::str::from_utf8(take(&mut bytes, MAX_METADATA_BYTES)?).map_err(|e| e.to_string())?,
@@ -262,6 +277,37 @@ fn validate_bank(lengths: impl IntoIterator<Item = usize>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foundry_stores_a_break_and_a_drop_on_the_same_patterns() {
+        let bytes = include_bytes!("../../../../assets/demos/Foundry-140.recall");
+        assert!(bytes.starts_with(CYCLES_MAGIC));
+        let project = Project::decode(bytes).unwrap();
+        assert_eq!(project.waves.iter().flatten().count(), 3);
+        let reopened = Project::decode(&project.encode().unwrap()).unwrap();
+        let bank = &reopened.metadata.scenes;
+        assert!(bank.has_names());
+        let scenes: Vec<_> = bank.snapshots().collect();
+        assert_eq!(scenes.len(), 8);
+        for (i, scene) in scenes.iter().enumerate() {
+            assert_eq!(scene.patterns[3][1], 16);
+            for beat in 0..4 {
+                assert_ne!(scene.patterns[3][3 + 48 * beat], 0);
+            }
+            assert_eq!(scene.settings.synth_slots[1].step_count(), [7,7,5,13,13,13,7,16][i]);
+            assert_eq!(scene.controls["mixer4.mute"], i32::from(i != 4));
+            assert_eq!(scene.settings.rumble.enabled, i != 4);
+        }
+        let (a, b) = (scenes[4], scenes[5]);
+        assert_eq!(a.patterns, b.patterns);
+        assert_eq!(a.selected, b.selected);
+        assert_eq!(a.live_patterns, b.live_patterns);
+        assert_eq!(a.settings.synth_slots[1].steps, b.settings.synth_slots[1].steps);
+        for (x, y) in a.settings.lanes.iter().zip(&b.settings.lanes) {
+            assert_eq!(x.steps, y.steps);
+        }
+        assert!(a.settings.return_gain > b.settings.return_gain);
+    }
 
     #[test]
     fn bunker_demo_keeps_its_kick_and_two_performance_memories() {

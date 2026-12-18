@@ -1,9 +1,9 @@
 use eframe::egui::{self, Align2, Color32, Context, FontId, Rect, Sense, Ui};
 
-use super::{Change, DrumStyle, Rng, Scale, Undo, drum_pattern, tb_pair, tb_pair_lengths};
+use super::{Change, DrumStyle, Polymeter, Rng, Scale, Undo, drum_pattern, tb_pair, tb_pair_lengths};
 use super::acid::{PadChange, Riff, linked_phrase};
 use super::harmony::{fit_to_chords, joint_phrases};
-use orb_engine::studio::acid_synth::Slot;
+use orb_engine::studio::acid_synth::{PhraseLength, Slot, Step};
 use crate::app::{App, View};
 
 const MACHINES: [&str; 4] = ["TB-303 A", "TB-303 B", "TR-808", "TR-909"];
@@ -48,12 +48,18 @@ fn shape_tb(bytes: &mut [u8], layer: super::Layer, seed: u64) {
         step[3] = u8::from(octave > 0);
         step[4] = u8::from(octave < 0);
     }
+    // Density can remove the destination of a slide, including at the seam.
+    for i in 0..count {
+        if bytes[2 + 6 * ((i + 1) % count) + 5] != 0 {
+            bytes[2 + 6 * i + 1] = 0;
+        }
+    }
 }
 
-fn shape_pad(steps: &mut [orb_engine::studio::acid_synth::Step], layer: super::Layer,
+fn shape_pad(steps: &mut [Step], layer: super::Layer,
              seed: u64, ticks: usize, tb: &[Vec<u8>; 2], answer: bool) {
     let mut rng = Rng(seed);
-    for (i,s) in steps.iter_mut().enumerate() {
+    for s in steps.iter_mut() {
         if s.notes == [0;4] {continue;}
         if !rng.chance(layer.density) { *s = Default::default(); continue; }
         for n in &mut s.notes {
@@ -63,9 +69,15 @@ fn shape_pad(steps: &mut [orb_engine::studio::acid_synth::Step], layer: super::L
             while pitch < 24 { pitch += 12; }
             *n = pitch as u8;
         }
-        // Leave the final subdivision before a TB accent empty. Keep the attack and
-        // voicing unchanged, including on an odd grid shared with a different TB loop.
-        if answer && s.gate_steps > 1 {
+    }
+    if answer { leave_space_for_accents(steps, ticks, tb); }
+}
+
+// Leave the final subdivision before a TB accent empty. Keep the attack and
+// voicing unchanged, including on an odd grid shared with a different TB loop.
+fn leave_space_for_accents(steps: &mut [Step], ticks: usize, tb: &[Vec<u8>; 2]) {
+    for (i, s) in steps.iter_mut().enumerate() {
+        if s.notes != [0; 4] && s.gate_steps > 1 {
             let at = (i + usize::from(s.gate_steps)) * ticks / 48;
             let accent = tb.iter().any(|b| {
                 let idx = 2 + 6 * (at % usize::from(b[1].clamp(1,16)));
@@ -138,7 +150,7 @@ impl App {
                 shape_pad(&mut after, self.generator.layers[2+index], seed ^ (index+2) as u64,
                     slot.ticks_per_step() as usize, &pair, linked && self.generator.answer_accents);
                 pads.push(PadChange {
-                    row: index, length: slot.length, ticks: slot.ticks_per_step(),
+                    row: index, length: slot.length, ticks: slot.ticks_per_step(), old_grid: None,
                     before: (0..slot.step_count()).map(|i| slot.step(i)).collect(),
                     after,
                 });
@@ -182,7 +194,7 @@ impl App {
                 let active_end = 2 + usize::from(lengths[i].clamp(1, 16)) * 6;
                 after[active_end..].copy_from_slice(&original[i][active_end..]);
                 after[0] = original[i][0];
-                changes.push(Change { row: i, pattern: patterns[i], before: original[i].clone(), after });
+                changes.push(Change { row: i, pattern: patterns[i], native_length: original[i][1], before: original[i].clone(), after });
             }
         }
         if pads.is_empty() && changes.is_empty() {
@@ -230,7 +242,13 @@ impl App {
 
     fn generator_before(&self, row: usize, pattern: u8) -> Vec<u8> {
         if row >= 2 {
-            return self.drum_pattern_bytes(row, pattern);
+            let mut bytes = self.drum_pattern_bytes(row, pattern);
+            if let Some(link) = &self.link
+                && let Some(&shuffle) = link.patterns()[row].get(usize::from(pattern) * 194)
+            {
+                bytes[0] = shuffle;
+            }
+            return bytes;
         }
         if let Some(link) = &self.link {
             let size = 98;
@@ -240,6 +258,108 @@ impl App {
             }
         }
         self.panel.pattern_bytes(row)
+    }
+
+    /// Compose one set across the selected pattern numbers. Preflight every
+    /// destination before writing, so a missing kit can't strand half a set.
+    pub fn generate_polymeter_with_seed(&mut self, style: Polymeter, seed: u64) -> bool {
+        self.flush_generator_edits();
+        let g = &self.generator;
+        let locked = [
+            g.layers[0].locked, g.layers[1].locked, g.drum_locks[0], g.drum_locks[1],
+        ];
+        if let Some(link) = &self.link {
+            for (row, &lock) in locked.iter().enumerate() {
+                let size = if row < 2 { 98 } else { 194 };
+                if !lock && link.patterns()[row].len() < 32 * size {
+                    self.generator.notice = Some("Load a kit or lock the missing machine first.".into());
+                    return false;
+                }
+            }
+        }
+
+        let mut changes = Vec::new();
+        let mut pair = std::array::from_fn(|r| self.generator_before(r, self.panel.rows[r].pattern));
+        for (row, &lock) in locked.iter().enumerate() {
+            if lock { continue; }
+            let pattern = self.panel.rows[row].pattern;
+            let before = self.generator_before(row, pattern);
+            let mut after = before.clone();
+            let generated = if row < 2 {
+                let knob = self.panel.knob(["tb303_1.tune", "tb303_2.tune"][row]);
+                let tuning = orb_engine::tb303::tune_semitones(crate::behavior::knob_send(knob) as u8);
+                style.tb(row, &g.options, g.layers[row], tuning, seed)
+            } else {
+                style.drums(row, &g.options, seed)
+            };
+            // Preserve each shuffle flag, dormant notes and extended drum pages.
+            let end = 2 + usize::from(generated[1]) * if row < 2 { 6 } else { 12 };
+            // The UI stores a bool, while a legacy shuffle byte can be 255.
+            // Keep the original byte in the undo snapshot.
+            after[0] = u8::from(before[0] != 0);
+            after[1..end].copy_from_slice(&generated[1..end]);
+            if row < 2 { pair[row].clone_from(&after); }
+            let native_length = self.panel.rows[row].len[usize::from(pattern)];
+            changes.push(Change { row, pattern, native_length, before, after });
+        }
+
+        let mut pads = Vec::new();
+        let mut legacy = false;
+        for (row, slot) in self.studio.settings.synth_slots.iter().enumerate() {
+            let layer = g.layers[row + 2];
+            if layer.locked || !slot.enabled || !slot.sequence_enabled { continue; }
+            let mut grid = slot.clone();
+            let mut old_grid = None;
+            if g.synth_cycles {
+                // Older bar phrases can carry an independent hidden playback
+                // rate. Keep their grid rather than destroying it on undo.
+                if slot.ticks_per_step() == slot.step_ticks {
+                    old_grid = Some((slot.length, slot.step_ticks));
+                    grid.set_length(PhraseLength::Steps(style.synth_lengths()[row]));
+                    grid.set_step_rate(48);
+                } else {
+                    legacy = true;
+                }
+            }
+            let mut after = style.synth(row, &grid, &g.options, layer, seed);
+            if g.answer_accents {
+                leave_space_for_accents(&mut after, usize::from(grid.ticks_per_step()), &pair);
+            }
+            pads.push(PadChange {
+                row, length: grid.length, ticks: grid.ticks_per_step(), old_grid,
+                before: (0..after.len()).map(|i| slot.step(i)).collect(),
+                after,
+            });
+        }
+        if changes.is_empty() && pads.is_empty() {
+            self.generator.notice = Some("No unlocked, active destination.".into());
+            return false;
+        }
+        for change in &changes {
+            if change.row < 2 {
+                self.panel.replace_pattern(change.row, change.pattern, change.after.clone());
+            } else {
+                self.drum_replace_pattern(change.row, change.pattern, change.after.clone());
+            }
+        }
+        for pad in &pads {
+            let slot = &mut self.studio.settings.synth_slots[pad.row];
+            if pad.old_grid.is_some() {
+                slot.set_length(pad.length);
+                slot.set_step_rate(pad.ticks);
+            }
+            PadChange::write(slot, &pad.after);
+        }
+        if !pads.is_empty() { self.studio.changed(); }
+        self.doc.modified = true;
+        self.generator.notice = Some(format!(
+            "{} • {} patterns + {} synth phrases.{}",
+            style.name(), changes.len(), pads.len(),
+            if legacy { " Kept legacy synth grid." } else { "" },
+        ));
+        self.generator.undo = Some(Undo { changes, pads, tuning: None });
+        self.flush_generator_edits();
+        true
     }
 
     /// Generate the selected slot(s). Explicit seeds are also used by regression tests.
@@ -309,6 +429,7 @@ impl App {
             }
             let pattern = self.panel.rows[r].pattern;
             let before = self.generator_before(r, pattern);
+            let native_length = self.panel.rows[r].len[usize::from(pattern)];
             let pattern_shuffle = if linked {
                 shuffle
             } else {
@@ -327,6 +448,7 @@ impl App {
             changes.push(Change {
                 row: r,
                 pattern,
+                native_length,
                 before,
                 after: bytes,
             });
@@ -403,14 +525,29 @@ impl App {
         let undo = self.generator.undo.take().unwrap();
         if !undo.pads.is_empty() {
             for pad in undo.pads {
-                PadChange::write(&mut self.studio.settings.synth_slots[pad.row], &pad.before);
+                let slot = &mut self.studio.settings.synth_slots[pad.row];
+                if let Some((length, ticks)) = pad.old_grid {
+                    slot.set_length(length);
+                    slot.set_step_rate(ticks);
+                }
+                PadChange::write(slot, &pad.before);
             }
             self.studio.changed();
             self.doc.modified = true;
         }
         for c in undo.changes {
             if c.row >= 2 {
+                // Extended banks hide a separate native length in the RBS page.
+                // Restore it too if it was shorter than the page.
+                let native = (c.before[1] > 16 && (1..16).contains(&c.native_length)).then(|| {
+                    let mut page = c.before[..194].to_vec();
+                    page[1] = c.native_length;
+                    page
+                });
                 self.drum_replace_pattern(c.row, c.pattern, c.before);
+                if let Some(page) = native {
+                    self.panel.replace_pattern(c.row, c.pattern, page);
+                }
             } else {
                 self.panel.replace_pattern(c.row, c.pattern, c.before);
             }
@@ -490,6 +627,7 @@ impl App {
             return;
         }
         let mut open = true;
+        let mut compose = false;
         let mut generate = None;
         let mut undo = false;
         let can_undo = self.can_undo_random();
@@ -499,7 +637,6 @@ impl App {
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.heading("Musical Random");
-                ui.label("Generate a pattern for the selected instrument.");
                 let o = &mut self.generator.options;
                 ui.horizontal(|ui| {
                     ui.label("Key");
@@ -518,7 +655,33 @@ impl App {
                             }
                         });
                 });
-                ui.checkbox(&mut o.link_tb, "LINK instrument slots");
+                ui.group(|ui| {
+                    ui.strong("POLYMETER   /   Linked groove");
+                    ui.horizontal(|ui| {
+                        for style in Polymeter::ALL {
+                            ui.selectable_value(&mut self.generator.polymeter, style, style.name());
+                        }
+                    });
+                    let style = self.generator.polymeter;
+                    let [a, b, tr, kick] = style.lengths();
+                    ui.label(format!("TB A {a}   /   TB B {b}   /   808 {tr}   /   909 {kick}"));
+                    ui.small(format!("These four loops realign every {} bars when unlocked.", style.bars()));
+                    let [sa, sb] = style.synth_lengths();
+                    ui.checkbox(&mut self.generator.synth_cycles,
+                        format!("Short synth cycles  A {sa}  /  B {sb}  at 1/16"))
+                        .on_hover_text("Off keeps existing synth lengths and rates. Only active sequencers are written.");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.generator.drum_locks[0], "Lock 808");
+                        ui.checkbox(&mut self.generator.drum_locks[1], "Lock 909");
+                    });
+                    ui.small("Replaces selected TB and drum patterns + active synth phrases. Layer locks apply.");
+                    if o.drum_density == 0 { ui.small("Drum density is zero. Unlocked drums will be silent."); }
+                    ui.horizontal(|ui| {
+                        compose = ui.button("Generate polymeter").clicked();
+                        undo = ui.add_enabled(can_undo, egui::Button::new("Undo Random")).clicked();
+                    });
+                    if let Some(notice) = &self.generator.notice { ui.label(notice); }
+                });
                 ui.collapsing("Layer locks, density and octave", |ui| {
                     ui.checkbox(&mut self.generator.answer_accents, "Leave space for TB accents");
                     for (layer, name) in self.generator.layers.iter_mut().zip(["TB A","TB B","SYN A","SYN B"]) {
@@ -530,20 +693,21 @@ impl App {
                         });
                     }
                 });
-                ui.small("Linked Random composes both TBs and the active synth phrases together. Use Chord Lab to generate in just one direction.");
                 ui.add(egui::Slider::new(&mut o.density, 0..=100).text("Notes (%)"));
                 ui.add(egui::Slider::new(&mut o.accents, 0..=100).text("Accents (%)"));
                 ui.add(egui::Slider::new(&mut o.slides, 0..=100).text("Slides (%)"));
                 ui.add(egui::Slider::new(&mut o.variation, 0..=100).text("Variation (%)"));
+                ui.add(egui::Slider::new(&mut o.drum_density, 0..=100).text("Drum density (%)"));
                 ui.separator();
-                ui.label("Style / musical grammar");
+                ui.label("Individual Random style");
+                ui.checkbox(&mut o.link_tb, "LINK instrument slots");
+                ui.small("Linked Random composes both TBs and the active synth phrases together. Use Chord Lab to generate in just one direction.");
                 ui.horizontal(|ui| {
                     for style in DrumStyle::ALL {
                         ui.selectable_value(&mut o.drum_style, style, style.name());
                     }
                 });
                 ui.small(o.drum_style.description());
-                ui.add(egui::Slider::new(&mut o.drum_density, 0..=100).text("Drum density (%)"));
                 ui.separator();
                 for row in 0..MACHINES.len() {
                     ui.horizontal(|ui| {
@@ -554,7 +718,7 @@ impl App {
                             egui::ComboBox::from_id_salt(("generator-drum-length", row))
                                 .selected_text(format!("{length} steps"))
                                 .show_ui(ui, |ui| {
-                                    for value in [16, 32, 64] {
+                                    for value in (1..=16).chain([32, 64]) {
                                         ui.selectable_value(
                                             &mut length,
                                             value,
@@ -586,18 +750,13 @@ impl App {
                         }
                     });
                 }
-                ui.separator();
-                if ui
-                    .add_enabled(can_undo, egui::Button::new("Undo Random"))
-                    .clicked()
-                {
-                    undo = true;
-                }
-                if let Some(notice) = &self.generator.notice {
-                    ui.label(notice);
-                }
             });
         self.generator.open = open;
+        if compose {
+            let seed = self.next_generator_seed();
+            self.generate_polymeter_with_seed(self.generator.polymeter, seed);
+            ctx.request_repaint();
+        }
         if let Some(row) = generate {
             self.random_pattern(row);
             ctx.request_repaint();
@@ -613,6 +772,22 @@ impl App {
 mod pad_tests {
     use crate::{app::App, model::Panel};
     use orb_engine::studio::acid_synth::{PhraseLength, Step};
+
+    #[test]
+    fn thinning_a_short_sequence_clears_slides_into_rests_at_the_seam() {
+        let mut app = App::new(Panel::new(), None);
+        app.generator.options.density = 100;
+        app.generator.options.slides = 100;
+        app.generator.layers[0].density = 50;
+        app.panel.set_pattern_length(0, 7);
+        for seed in 0..12 {
+            app.random_pattern_with_seed(0, seed);
+            let steps = super::super::steps303(&app.panel.pattern_bytes(0));
+            for i in 0..7 {
+                assert_eq!(steps[i].slide, !steps[i].rest && !steps[(i+1) % 7].rest);
+            }
+        }
+    }
 
     #[test]
     fn linked_layer_locks_and_density_preserve_unselected_patterns() {

@@ -141,7 +141,7 @@ impl PhraseLength {
     fn valid(self) -> Self {
         match self {
             Self::Bars(1 | 2 | 4 | 8 | 16 | 32 | 64 | 128)
-            | Self::Steps(16 | 32 | 64 | 128) => self,
+            | Self::Steps(1..=16 | 32 | 64 | 128) => self,
             _ => Self::default(),
         }
     }
@@ -1037,6 +1037,22 @@ mod tests {
         assert!(synth.voices.iter().any(|v| v.live_key == Some(5)));
         synth.render(&bank, &slot, &mut block, 8.0, 0.125, true);
         assert!(synth.voices.iter().all(|v| v.live_key.is_none()));
+    }
+
+    #[test]
+    fn short_cycles_wrap_independently_and_retain_the_rest_of_the_phrase() {
+        let mut slot = Slot::default();
+        slot.step_mut(15).notes[0] = 50;
+        for len in 1..=16 {
+            slot.set_length(PhraseLength::Steps(len));
+            slot.sanitize();
+            assert_eq!(slot.step_count(), usize::from(len));
+            assert_eq!(slot.step(15).notes[0], 50);
+        }
+        for len in [0, 17, u16::MAX] {
+            slot.set_length(PhraseLength::Steps(len));
+            assert_eq!(slot.step_count(), 16);
+        }
     }
 
     #[test]

@@ -561,6 +561,36 @@ fn live_pad_gestures_are_allocation_free() {
 }
 
 #[test]
+fn pending_pad_launch_and_release_use_only_preallocated_audio_state() {
+    use orb_player::PadGrid;
+
+    let (mut player, mut audio) = Player::new(tables(), None);
+    send(&mut player, Command::Play);
+    send(&mut player, Command::Tempo(150000));
+    let mut buffer = [0; 2 * CALL_FRAMES];
+    audio.render_i16(&mut buffer);
+    let mask = 0x7f80;
+    let events = armed(|| {
+        player.stage_pads(mask, mask, 0., PadGrid::Sixteenth, false);
+        audio.render_i16(&mut buffer);
+        let state = player.pad_status();
+        assert_eq!((state.active, state.pending), (0, mask));
+        player.stage_pads(0, 0, 0., PadGrid::Sixteenth, false);
+        for _ in 0..(5_000 / CALL_FRAMES) {
+            audio.render_i16(&mut buffer);
+        }
+        let state = player.pad_status();
+        assert_eq!((state.active, state.pending), (mask, 0));
+        for _ in 0..(5_000 / CALL_FRAMES) {
+            audio.render_i16(&mut buffer);
+        }
+        let state = player.pad_status();
+        assert_eq!((state.active, state.pending), (0, 0));
+    });
+    assert_eq!(events, 0);
+}
+
+#[test]
 fn kick_return_sweeps_and_source_changes_allocate_nothing() {
     use orb_engine::studio::{Studio, convolution::Convolver, rumble::PRESETS};
 
@@ -620,4 +650,64 @@ fn recall_crosses_the_requested_bar_without_heap_activity_or_transport_reset() {
         assert_eq!(filter,500);
     }
     panic!("clock did not reach bar two");
+}
+
+#[test]
+fn cancel_scene_reaches_queued_and_armed_transactions_with_a_full_command_ring() {
+    use orb_engine::studio::{Settings, Studio, convolution::Convolver};
+    for already_armed in [false, true] {
+        let (mut player, mut audio) = Player::new(tables(), None);
+        let room = Convolver::new(&[[0.; 2]; 64]).unwrap();
+        send(&mut player, Command::Studio(Box::new(Studio::new(Box::new(room)))));
+        send(&mut player, Command::Play);
+        let mut buf = [0; 2 * CALL_FRAMES];
+        assert_eq!(render(&mut audio, &mut buf, 1), 0);
+        let mut settings = Box::<Settings>::default();
+        settings.filters[0] = 750;
+        let bank = std::sync::Arc::downgrade(&settings.drum_patterns[0]);
+        let due = player.scene_tick() + 96;
+        assert!(player.schedule_scene(due, vec![Command::StudioSettings(settings)]));
+        if already_armed {
+            assert_eq!(render(&mut audio, &mut buf, 1), 0);
+        }
+        // An edit tries to replace the preview but the queue is already full.
+        for _ in 0..orb_player::COMMANDS - usize::from(!already_armed) {
+            send(&mut player, Command::Tempo(150_000));
+        }
+        assert!(!player.schedule_scene(due, vec![]));
+        assert!(player.cancel_scene());
+        assert_eq!(render(&mut audio, &mut buf, 16), 0);
+        assert!(player.scene_tick() > due);
+        let filter = audio.current().frame.studio.as_ref().unwrap().settings.filters[0];
+        assert_eq!(filter, 500);
+        assert!(bank.upgrade().is_some(), "retire storage on the UI thread");
+        assert_eq!(player.collect_garbage(), 1);
+        assert!(bank.upgrade().is_none());
+
+        // Cancellation must never block the next intentional recall.
+        let mut fresh = Box::<Settings>::default();
+        fresh.filters[0] = 850;
+        let due = player.scene_tick() + 24;
+        assert!(player.schedule_scene(due, vec![Command::StudioSettings(fresh)]));
+        assert_eq!(render(&mut audio, &mut buf, 4), 0);
+        let filter = audio.current().frame.studio.as_ref().unwrap().settings.filters[0];
+        assert_eq!(filter, 850);
+    }
+}
+
+#[test]
+fn cancel_scene_retires_every_queued_box_under_garbage_backpressure() {
+    let (mut player, mut audio) = Player::new(tables(), None);
+    let mut buf = [0; 2 * CALL_FRAMES];
+    let count = 2 * orb_player::GARBAGE;
+    for _ in 0..count {
+        assert!(player.schedule_scene(0, vec![Command::ClosedHatLevel(Some(34))]));
+    }
+    assert!(player.cancel_scene());
+    let mut retired = 0;
+    for _ in 0..4 {
+        assert_eq!(render(&mut audio, &mut buf, 2), 0);
+        retired += player.collect_garbage();
+    }
+    assert_eq!(retired, count);
 }

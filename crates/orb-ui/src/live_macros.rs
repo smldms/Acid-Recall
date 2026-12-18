@@ -242,7 +242,7 @@ fn allowed(id: &str) -> bool {
     matches!(midi::kind(id), Some(Kind::Knob | Kind::Fader))
         && !matches!(
             id,
-            "studio.rumble.source" | "studio.rumble.division" | "studio.rumble.preset"
+            "studio.rumble.source" | "studio.rumble.cadence" | "studio.rumble.division" | "studio.rumble.preset"
         )
 }
 

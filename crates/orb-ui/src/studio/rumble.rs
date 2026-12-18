@@ -1,10 +1,29 @@
 //! Shared kick return for Graphite and Performance, plus a small personal bank.
 use crate::{app::App, midi::MidiMenu};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use orb_engine::studio::rumble::{DIVISIONS, KNOBS, PRESETS, Rumble};
+use orb_engine::studio::rumble::{DIVISIONS, GROOVES, KNOBS, PRESETS, Rumble};
 use std::path::{Path, PathBuf};
 
 const LIME: Color32 = Color32::from_rgb(190, 215, 126);
+
+const CADENCES: [(&str, &str); GROOVES.len() + 1] = [
+    ("ROOM", "Room · no rhythmic taps"),
+    ("1/16", "Gallop · three sixteenths"),
+    ("1/8 T", "Triplet · two triplet eighths"),
+    ("1/8", "Offbeat · one eighth"),
+    ("16 + T", "Forge · sixteenth + triplet"),
+];
+
+fn factory_name(r: &Rumble) -> Option<&'static str> {
+    if r.cadence == 0 {
+        PRESETS.iter().find(|p| p.1 == r.values).map(|p| p.0)
+    } else {
+        GROOVES
+            .get(usize::from(r.cadence - 1))
+            .filter(|p| p.1 == r.values)
+            .map(|p| p.0)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Library {
@@ -73,8 +92,21 @@ impl Bank {
 
     fn choices(&mut self, ui: &mut Ui, r: &mut Rumble) {
         ui.set_min_width(170.0);
+        ui.label("GROOVE · SYNC");
+        let selected = factory_name(r);
+        for (i, (name, _)) in GROOVES.into_iter().enumerate() {
+            if ui.selectable_label(selected == Some(name), name).clicked() {
+                r.apply_groove(i as u8 + 1);
+                self.replace = None;
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.label("ROOM");
         for (name, values) in PRESETS {
-            if ui.selectable_label(r.values == values, name).clicked() {
+            if ui.selectable_label(selected == Some(name), name).clicked() {
+                r.cadence = 0;
+                r.sync = false;
                 r.values = values;
                 self.replace = None;
                 ui.close();
@@ -84,11 +116,15 @@ impl Bank {
         ui.label("USER");
         for (name, patch) in &self.entries.sounds {
             if ui
-                .selectable_label(patch.values == r.values && r.sync == patch.sync, name)
+                .selectable_label(
+                    patch.values == r.values && r.sync == patch.sync && r.cadence == patch.cadence,
+                    name,
+                )
                 .clicked()
             {
                 r.values = patch.values;
                 r.sync = patch.sync;
+                r.cadence = patch.cadence;
                 r.sanitize();
                 self.name = name.clone();
                 self.replace = None;
@@ -154,7 +190,10 @@ fn control(ui: &mut Ui, area: Rect, i: usize, r: &mut Rumble, bpm: f32) {
         response.mark_changed();
     }
     if response.double_clicked() {
-        *value = PRESETS[1].1[i];
+        *value = match r.cadence {
+            0 => PRESETS[1].1[i],
+            n => GROOVES[usize::from(n - 1)].1[i],
+        };
     }
     let pos = *value;
     let radius = (area.height() * 0.26)
@@ -213,6 +252,7 @@ fn control(ui: &mut Ui, area: Rect, i: usize, r: &mut Rumble, bpm: f32) {
 impl App {
     pub(crate) fn rumble_view(&mut self, ui: &mut Ui, rect: Rect) {
         let mut r = self.studio.settings.rumble;
+        r.sanitize();
         let bank = &mut self.studio.rumble_bank;
         let tempo = self.panel.transport.tempo as f32 * 0.001;
         let area = rect.shrink(6.0);
@@ -243,6 +283,24 @@ impl App {
                     "KICK RUMBLE",
                     FontId::proportional(12.0),
                     LIME,
+                );
+                let cw = (w - 126.0).clamp(54.0, 110.0);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(strip(w - cw - 40.0, 0.0, cw)),
+                    |ui| {
+                        egui::ComboBox::from_id_salt("rumble-cadence")
+                            .width(cw)
+                            .selected_text(CADENCES[usize::from(r.cadence)].0)
+                            .show_ui(ui, |ui| {
+                                ui.label("RHYTHM · KEEP CONTROLS");
+                                for (i, (_, name)) in CADENCES.iter().enumerate() {
+                                    ui.selectable_value(&mut r.cadence, i as u8, *name);
+                                }
+                            })
+                            .response
+                            .midi_menu(ui, "studio.rumble.cadence")
+                            .on_hover_text("Change the kick rhythm without moving any knobs. Taps follow the tempo even with Sync off.");
+                    },
                 );
                 if label_button(
                     ui,
@@ -291,11 +349,7 @@ impl App {
                             });
                     },
                 );
-                let preset = PRESETS
-                    .iter()
-                    .find(|p| p.1 == r.values)
-                    .map(|p| p.0)
-                    .unwrap_or("USER / EDIT");
+                let preset = factory_name(&r).unwrap_or("USER / EDIT");
                 ui.scope_builder(
                     egui::UiBuilder::new().max_rect(strip(0.0, 42.0, w - 55.0)),
                     |ui| {
@@ -310,6 +364,7 @@ impl App {
                 );
                 if label_button(ui, strip(w - 51.0, 42.0, 51.0), "SYNC", r.sync)
                     .midi_menu(ui, "studio.rumble.sync")
+                    .on_hover_text("Sync the room decay to the tempo. Rhythmic taps always follow the tempo.")
                     .clicked()
                 {
                     r.sync = !r.sync;
@@ -341,6 +396,25 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn user_bank_without_rhythm_keeps_its_original_sound_and_sync() {
+        let old: Library = toml::from_str(
+            "[sounds.Basement]
+source = 0
+sync = true
+values = [0.42, 0.26, 0.18, 0.23, 0.60, 0.12]",
+        )
+        .unwrap();
+        let r = old.sounds["Basement"];
+        assert_eq!(r.cadence, 0);
+        assert!(r.sync);
+        assert_eq!(factory_name(&r), Some("Basement"));
+        let mut edited = Rumble::default();
+        assert_eq!(factory_name(&edited), Some("Gallop"));
+        edited.cadence = 2;
+        assert_eq!(factory_name(&edited), None);
+    }
+
+    #[test]
     fn shared_rumble_bank_roundtrip_and_confirmation() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("prefs.toml");
@@ -349,7 +423,7 @@ mod tests {
         bank.name = "Grit".into();
         let mut patch = Rumble::default();
         bank.save(patch).unwrap();
-        patch.values = PRESETS[4].1;
+        patch.apply_groove(4);
         bank.save(patch).unwrap();
         assert_ne!(bank.entries.sounds["Grit"], patch);
         bank.save(patch).unwrap();

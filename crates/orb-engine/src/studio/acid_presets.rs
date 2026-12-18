@@ -652,6 +652,14 @@ pub const PRESETS: &[(&str, Patch)] = &[
     ("Perc / Relay", Patch { filter_mode: 1, fm_index: 0.66, fm_algorithm: 1, ..RATCHET }),
     ("Perc / Hammer", Patch { fm_ratios: [1.98, 3.04, 4.93], drive: 0.62, decay: 0.22, ..RATCHET }),
     ("Perc / Spark", Patch { fm_ratios: [4.73, 7.04, 11.4], release: 0.16, cutoff: 0.81, ..RATCHET }),
+    ("Raw / Borehole", BOREHOLE),
+    ("Raw / Cable", CABLE),
+    ("Raw / Sheet", SHEET),
+    ("Raw / Subway", SUBWAY),
+    ("Raw / Cathode", CATHODE),
+    ("Raw / Fog", FOG),
+    ("Raw / Rubble", RUBBLE),
+    ("Raw / Relic", RELIC),
 ];
 
 pub const INDUSTRIAL_START: usize = 36;
@@ -695,6 +703,101 @@ const RATCHET: Patch = Patch {
     routes: [route(2,4,0.74),route(2,0,0.21),route(4,1,0.27),ModRoute::OFF], ..Patch::INIT
 };
 
+/// IDs 60–67. Append after the original industrial patches to preserve saved sounds.
+pub const RAW_START: usize = 60;
+
+// A short FM bite above the fundamental. No stereo modulation down in the kick.
+const BOREHOLE: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 2, fm_ratios: [2.0, 3.0, 7.0],
+    fm_index: 0.16, fm_feedback: 0.23, mix: 0.36, sub: 0.10,
+    mono: true, glide: 0.14, attack: 0.0, decay: 0.35, sustain: 0.41, release: 0.15,
+    cutoff: 0.21, filter_env: 0.51, resonance: 0.56, drive: 0.68,
+    lfo_sync: 1, lfo_division: 7, lfo_target: 3, lfo_depth: 0.76,
+    macro_ranges: [[0.29, 0.75], [0.09, 1.0], [0.0, 0.23], [0.0, 0.25]],
+    routes: [route(2, 0, 0.31), route(2, 5, 0.16), route(4, 1, 0.23), route(1, 2, 0.035)],
+    compensated: true, ..Patch::INIT
+};
+
+// Two FM pairs. A nearly harmonic second carrier leaves a slow beat in the tube.
+const CABLE: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 1, fm_ratios: [2.0, 3.024, 5.38],
+    fm_index: 0.08, fm_feedback: 0.19, mix: 0.43,
+    attack: 0.0, decay: 0.43, sustain: 0.09, release: 0.33,
+    cutoff: 0.46, filter_env: 0.41, resonance: 0.53, drive: 0.33, chorus: 0.12,
+    lfo_sync: 1, lfo_division: 5, lfo_target: 3, lfo_depth: 0.58,
+    macro_ranges: [[0.30, 0.77], [0.14, 0.96], [0.12, 0.85], [0.17, 0.81]],
+    routes: [route(2, 0, 0.30), route(1, 2, -0.07), route(4, 1, 0.21), route(3, 5, 0.15)],
+    compensated: true, ..Patch::INIT
+};
+
+// The envelope excites two inharmonic stacks then leaves a narrow metallic ring.
+const SHEET: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 3, fm_ratios: [3.43, 6.28, 10.71],
+    fm_index: 0.29, fm_feedback: 0.33, mix: 0.62,
+    attack: 0.0, decay: 0.46, sustain: 0.14, release: 0.36,
+    filter_mode: 1, cutoff: 0.39, filter_env: 0.46, resonance: 0.81, drive: 0.42,
+    lfo_sync: 1, lfo_division: 10, lfo_target: 1, lfo_shape: 1, lfo_depth: 0.27,
+    macro_ranges: [[0.28, 0.69], [0.12, 0.92], [0.08, 0.61], [0.07, 0.64]],
+    routes: [route(2, 0, 0.35), route(1, 3, 0.16), route(2, 4, -0.04), route(4, 1, 0.23)],
+    compensated: true, ..Patch::INIT
+};
+
+// Dub chords. The octave opens on impact, leaving room below the band-pass for the TB.
+const SUBWAY: Patch = Patch {
+    wave_a: 0.71, wave_b: 0.93, detune: 0.63, transpose_b: 12, mix: 0.15,
+    attack: 0.025, decay: 0.57, sustain: 0.33, release: 0.49,
+    filter_mode: 1, cutoff: 0.32, filter_env: 0.38, resonance: 0.78, drive: 0.48, chorus: 0.43,
+    lfo_sync: 1, lfo_division: 7, lfo_target: 1, lfo_depth: 0.38,
+    macro_ranges: [[0.33, 0.78], [0.10, 0.9], [0.13, 0.86], [0.21, 0.84]],
+    routes: [route(2, 3, 0.25), route(1, 1, -0.12), route(4, 0, 0.18), route(2, 5, 0.17)],
+    compensated: true, ..Patch::INIT
+};
+
+// Retriggered sync hook. The folded slave climbs against the dotted eighth pulse.
+const CATHODE: Patch = Patch {
+    osc_mode: 4, sync: 0.24, fold: 0.27, mix: 0.69,
+    mono: true, glide: 0.23, attack: 0.0, decay: 0.35, sustain: 0.35, release: 0.19,
+    filter_mode: 1, cutoff: 0.31, filter_env: 0.51, resonance: 0.83, drive: 0.56,
+    lfo_sync: 1, lfo_division: 10, lfo_target: 1, lfo_shape: 1, lfo_depth: 0.41,
+    macro_ranges: [[0.26, 0.80], [0.04, 0.87], [0.03, 0.42], [0.02, 0.56]],
+    routes: [route(2, 1, 0.26), route(1, 0, -0.14), route(3, 0, 0.17), route(4, 3, 0.19)],
+    compensated: true, ..Patch::INIT
+};
+
+// Slow ring-modulated fifths. The free LFO gives repeated chords a different drift.
+const FOG: Patch = Patch {
+    osc_mode: 1, wave_a: 0.61, wave_b: 0.75, detune: 0.51, transpose_b: 7, mix: 0.58,
+    attack: 0.31, decay: 0.83, sustain: 0.73, release: 0.84,
+    filter_mode: 2, cutoff: 0.17, resonance: 0.44, drive: 0.39, chorus: 0.67,
+    lfo_rate: 0.12, lfo_target: 2, lfo_depth: 0.21,
+    macro_ranges: [[0.29, 0.76], [0.08, 0.87], [0.23, 0.92], [0.31, 0.85]],
+    routes: [route(1, 1, 0.17), route(1, 3, -0.23), route(2, 2, 0.09), route(4, 0, 0.15)],
+    compensated: true, ..Patch::INIT
+};
+
+// A short, collapsing stack. Hold a key for a single impact with no sustained bed.
+const RUBBLE: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 0, fm_ratios: [1.50, 4.93, 8.29],
+    fm_index: 0.25, fm_feedback: 0.37, mix: 0.43, sub: 0.11,
+    attack: 0.0, decay: 0.34, sustain: 0.0, release: 0.12,
+    cutoff: 0.36, filter_env: 0.66, resonance: 0.51, drive: 0.71,
+    lfo_sync: 1, lfo_division: 7, lfo_target: 3, lfo_depth: 0.74,
+    macro_ranges: [[0.26, 0.74], [0.08, 0.96], [0.03, 0.55], [0.03, 0.53]],
+    routes: [route(2, 4, 0.51), route(2, 0, 0.38), route(1, 2, 0.10), route(4, 1, 0.27)],
+    compensated: true, ..Patch::INIT
+};
+
+// A distant phase-modulated call. Slow colour changes carry through note releases.
+const RELIC: Patch = Patch {
+    osc_mode: 2, wave_a: 0.26, wave_b: 0.65, detune: 0.74, transpose_b: 19, mix: 0.69,
+    attack: 0.11, decay: 0.63, sustain: 0.55, release: 0.66,
+    filter_mode: 1, cutoff: 0.47, resonance: 0.78, chorus: 0.49, drive: 0.29,
+    lfo_sync: 1, lfo_division: 3, lfo_target: 1, lfo_depth: 0.24,
+    macro_ranges: [[0.35, 0.71], [0.05, 0.89], [0.20, 0.83], [0.24, 0.86]],
+    routes: [route(1, 4, 0.008), route(1, 1, -0.17), route(2, 3, 0.21), route(4, 0, 0.14)],
+    compensated: true, ..Patch::INIT
+};
+
 impl super::acid_synth::Slot {
     /// Replace only the sound. Macro positions and the playing phrase belong to the slot.
     pub fn select_factory_preset(&mut self, index: usize) {
@@ -715,7 +818,9 @@ mod tests {
     fn every_experimental_sound_survives_project_validation() {
         assert_eq!(PRESETS[EXPERIMENTAL_START - 1].0, "Bass / Relay Shunt");
         assert_eq!(INDUSTRIAL_START - EXPERIMENTAL_START, 12);
-        assert_eq!(PRESETS.len() - INDUSTRIAL_START, 24);
+        assert_eq!(RAW_START - INDUSTRIAL_START, 24);
+        assert_eq!(PRESETS.len() - RAW_START, 8);
+        assert!(PRESETS.len() <= 128);
         for (index, (name, patch)) in PRESETS.iter().enumerate().skip(EXPERIMENTAL_START) {
             if index < INDUSTRIAL_START { assert!(name.starts_with("Experimental / ")); }
             assert!(PRESETS[..index].iter().all(|(n, p)| n != name && p != patch));
@@ -751,6 +856,48 @@ mod tests {
                 }
             }
             assert!((0.001..1.0).contains(&peak), "{name}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn raw_bank_has_usable_levels_and_audible_macro_travel_at_140() {
+        use crate::studio::acid_synth::{Bank, Instrument, Step};
+        let bank = Bank::new();
+        let ticks_per_frame = 140.0 * 192.0 / (60.0 * 44100.0);
+        // Include sparse percussive gates, a short dub chord and a held pad.
+        let phrases = [
+            ([38, 0, 0, 0], 1), ([50, 0, 0, 0], 1), ([38, 0, 0, 0], 1),
+            ([50, 53, 60, 65], 1), ([50, 0, 0, 0], 1), ([50, 57, 65, 0], 4),
+            ([38, 0, 0, 0], 1), ([62, 0, 0, 0], 4),
+        ];
+        for (i, (notes, gate_steps)) in phrases.into_iter().enumerate() {
+            let name = PRESETS[RAW_START + i].0;
+            let mut slot = Slot::default();
+            slot.enabled = true;
+            slot.select_factory_preset(RAW_START + i);
+            slot.set_step_rate(48);
+            slot.steps = [Step::default(); 16];
+            slot.steps[0] = Step { notes, gate_steps };
+            let mut open = slot.clone();
+            open.macros = [0.81, 0.81, 0.45, 0.59];
+            let mut a = Instrument::default();
+            let mut b = Instrument::default();
+            let mut energy = 0.0;
+            let mut changed = 0.0;
+            for block in 0..300 {
+                let tick = f64::from(block * 64) * ticks_per_frame;
+                let (mut dry, mut bright) = ([0.0; 64], [0.0; 64]);
+                a.render(&bank, &slot, &mut dry, tick, ticks_per_frame, true);
+                b.render(&bank, &open, &mut bright, tick, ticks_per_frame, true);
+                for (x, y) in dry.into_iter().zip(bright) {
+                    energy += x * x;
+                    changed += (x - y).powi(2);
+                    assert!(x.abs().max(y.abs()) < 0.7, "{name}");
+                }
+            }
+            let rms = (energy / (300.0 * 64.0)).sqrt();
+            assert!((0.006..0.15).contains(&rms), "{name} RMS {rms}");
+            assert!(changed > 0.01 * energy, "{name} does not respond to macros");
         }
     }
 

@@ -1,5 +1,6 @@
 //! Scene state on the UI thread. Only validated musical data crosses into the renderer.
 //! No audio buffers, clock, global output level or performance pad state is captured.
+mod evolution;
 mod music;
 mod view;
 
@@ -26,6 +27,7 @@ struct Entry {
 #[serde(default)]
 pub(crate) struct Bank {
     entries: Vec<Entry>,
+    names: [String; 8],
     quant: usize,
     targets: [bool; 8],
     locks: [u8; 8],
@@ -73,6 +75,7 @@ impl Default for Bank {
     fn default() -> Self {
         Self {
             entries: vec![],
+            names: Default::default(),
             quant: 2,
             targets: [true; 8],
             locks: [0; 8],
@@ -87,6 +90,16 @@ impl Default for Bank {
 }
 
 impl Bank {
+    pub(crate) fn has_names(&self) -> bool {
+        self.names.iter().any(|name| !name.is_empty())
+    }
+
+    pub(crate) fn set_name(&mut self, index: usize, name: &str) {
+        if let Some(label) = self.names.get_mut(index) {
+            *label = name.chars().filter(|c| !c.is_control()).take(18).collect();
+        }
+    }
+
     pub(crate) fn snapshots(&self) -> impl Iterator<Item = &Snapshot> {
         self.entries.iter().map(|e| e.scene.as_ref())
     }
@@ -105,6 +118,10 @@ impl Bank {
             e.scene.sanitize();
             true
         });
+        for i in 0..self.names.len() {
+            let name = std::mem::take(&mut self.names[i]);
+            self.set_name(i, &name);
+        }
         self.quant = self.quant.min(5);
         self.bars = self.bars.min(5);
         self.ends = self.ends.map(|n| n.min(7));
@@ -169,6 +186,7 @@ struct Auto {
 #[derive(Default)]
 pub(crate) struct Scenes {
     pub(crate) bank: Bank,
+    evolution: evolution::Evolution,
     selected: usize,
     active: Option<usize>,
     modified: bool,
@@ -229,7 +247,7 @@ impl Scenes {
             }
             _ => (),
         }
-        let scene = Box::new(app.capture_scene());
+        let scene = Box::new(self.evolution.capture(app));
         self.undo_store = self.bank.write(n, scene).map(|s| (n, s));
         self.active = Some(n);
         self.store = Store::Idle;
@@ -238,6 +256,7 @@ impl Scenes {
     }
 
     fn cancel(&mut self, app: &mut App) {
+        self.stop_evolution(app, false);
         self.store = Store::Idle;
         self.auto = None;
         self.notice.clear();
@@ -284,6 +303,7 @@ impl Scenes {
         temp: bool,
         restore: bool,
     ) {
+        self.stop_evolution(app, false);
         if self.pending.take().is_some() {
             app.cancel_scene();
         }
@@ -422,12 +442,18 @@ impl Scenes {
         if !self.ready() {
             return;
         }
+        self.stop_evolution(app, false);
+        self.evolution.classic = true;
         self.morph = value.min(1000);
         self.needs_morph = true;
         self.defer_change(app);
     }
 
     fn change_amount(&mut self, app: &mut App, value: u16) {
+        if self.evolution.active() && value == 0 {
+            return;
+        }
+        self.stop_evolution(app, false);
         if self.reference.is_none() && value != 0 {
             let mut base = app.capture_scene();
             if let Some((drums, _)) = &self.chaos {
@@ -566,7 +592,8 @@ impl Scenes {
                 self.defer_change(app);
             }
         }
-        if self.pending.is_some()
+        if self.evolution.active()
+            || self.pending.is_some()
             || self.auto.is_some()
             || self.change_due.is_some()
             || self.phrase_due.is_some()
@@ -577,7 +604,7 @@ impl Scenes {
         if time - self.last_check > 0.25
             && let Some(scene) = self.active.and_then(|n| self.bank.slot(n))
         {
-            self.modified = app.capture_scene() != *scene;
+            self.modified = self.evolution.capture(app) != *scene;
             self.last_check = time;
         }
     }
@@ -585,9 +612,12 @@ impl Scenes {
     fn action(&mut self, app: &mut App, id: &str, value: f32) {
         let n = (value.clamp(0.0, 1.0) * 1000.0).round() as u16;
         match id {
+            "scene.depth" => self.evolution.depth = n,
             "scene.morph" => self.move_fader(app, n),
             "scene.mutate" => self.change_amount(app, n),
             _ if value < 0.5 => (),
+            "scene.evolve" => self.toggle_evolution(app),
+            "scene.rate" => self.evolution.step_rate(app),
             "scene.store" => {
                 self.store = if self.store == Store::Idle {
                     Store::Armed
@@ -608,6 +638,8 @@ impl Scenes {
                 }
                 Self::mark(app);
             }
+            "scene.keep" if self.evolution.active() => self.stop_evolution(app, true),
+            "scene.reset" if self.evolution.active() => self.stop_evolution(app, false),
             "scene.keep" => self.keep(app),
             "scene.reset" => self.change_amount(app, 0),
             _ => {
@@ -636,6 +668,14 @@ impl App {
 
     pub(crate) fn scene_chaos(&mut self, amount: f32) {
         let n = (amount.clamp(0., 1.) * 1000.).round() as u16;
+        if self.scenes.evolution.active() {
+            if n == 0 {
+                return;
+            }
+            let mut scenes = std::mem::take(&mut self.scenes);
+            scenes.stop_evolution(self, false);
+            self.scenes = scenes;
+        }
         if let Some((_, v)) = &mut self.scenes.chaos {
             *v = n;
         } else if n != 0 {
@@ -658,6 +698,7 @@ impl App {
 
     pub(crate) fn scene_midi_value(&self, id: &str) -> f32 {
         match id {
+            "scene.depth" => self.scenes.evolution.depth as f32 / 1000.0,
             "scene.morph" => self.scenes.morph as f32 / 1000.0,
             "scene.mutate" => self.scenes.amount as f32 / 1000.0,
             _ => 0.0,
@@ -686,6 +727,7 @@ mod tests {
             s.settings.synth_slots[0].step_mut(3).notes = [35, 42, 0, 0];
             bank.write(n, Box::new(s));
         }
+        bank.set_name(2, "Souterrain");
         let text = toml::to_string(&bank).unwrap();
         assert!(text.len() < 4 * 1024 * 1024);
         let restored: Bank = toml::from_str(&text).unwrap();
@@ -697,7 +739,7 @@ mod tests {
             Project::decode(include_bytes!("../../../assets/demos/Low-Orbit.recall")).unwrap();
         project.metadata.scenes = bank;
         let portable = project.encode().unwrap();
-        assert!(portable.starts_with(b"ORB338S8"));
+        assert!(portable.starts_with(b"ORB338S9"));
         let loaded = Project::decode(&portable).unwrap();
         assert_eq!(loaded.metadata.scenes, restored);
         assert_eq!(loaded.song, project.song);

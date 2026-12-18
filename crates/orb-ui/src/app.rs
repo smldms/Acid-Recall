@@ -789,6 +789,7 @@ impl App {
         self.arpeggiator_ui(&ctx);
         self.sidechain_ui(&ctx);
         self.studio_ui(&ctx);
+        self.update_evolution();
         self.poll_export(&ctx);
         self.update_title(&ctx);
         self.close_if_allowed(&ctx);

@@ -1300,3 +1300,97 @@ fn the_saved_blocks_are_the_live_ones_in_pattern_mode_and_the_copies_in_song_mod
     // a placeholder has no block
     assert!(d.channels[2].saved_block(true).is_empty());
 }
+
+mod studio_pattern_switch {
+    use super::*;
+    use crate::samples::{COUNT, Sample};
+    use crate::studio::{Studio, convolution::Convolver};
+
+    fn session(studio: bool, vintage: bool) -> Frame {
+        let samples = SampleSet::from_samples(vec![Sample::from_audio(&[0; 128]); COUNT]);
+        let mut frame = Frame::new(tables(), Devices::implemented(Some(Arc::new(samples))));
+        if studio {
+            let ir = Convolver::new(&[[1.0; 2]]).unwrap();
+            frame.studio = Some(Box::new(Studio::new(Box::new(ir))));
+            frame.sync_studio_drum_banks();
+        }
+        frame.vintage = vintage;
+        frame.seq.set_tempo(300_000);
+        for (row, channel) in frame.devices.channels.iter_mut().enumerate() {
+            channel.set_sound_model(vintage);
+            let patterns = channel.patterns_mut().unwrap();
+            let size = if row < 2 { 98 } else { 194 };
+            patterns[1] = 15; // Last step heard before the bar line is index 0.
+            for (number, length) in [(1, 7), (2, 13)] {
+                let at = number * size;
+                patterns[at + 1] = length;
+                if row < 2 {
+                    patterns[at + 2..at + 8].copy_from_slice(&[7, 0, 1, 0, 0, 0]);
+                } else {
+                    patterns[at + 3] = 1; // Only the first step kicks.
+                }
+            }
+        }
+        frame.seq.play(&mut frame.devices);
+        advance(&mut frame, 719.0);
+        advance(&mut frame, 765.0);
+        for channel in &mut frame.devices.channels {
+            channel.set_param(1, 1);
+        }
+        frame
+    }
+
+    fn advance(frame: &mut Frame, pos: f64) {
+        frame.seq.pos = pos;
+        frame.seq.last_tick = pos as i32;
+        frame.block(&mut [0.0; BLOCK], &mut [0.0; BLOCK]).unwrap();
+    }
+
+    fn check(frame: &Frame, pattern: u8, step: u8, kicks: u64) {
+        for (row, channel) in frame.devices.channels.iter().enumerate() {
+            assert_eq!(channel.playing_pattern(), Some(pattern), "row {row}");
+            assert_eq!(channel.live()[[9, 9, 29, 30][row]], step, "row {row}");
+            if row >= 2 { assert_eq!(channel.drum_trigger_count(1), kicks); }
+        }
+    }
+
+    #[test]
+    fn short_studio_loops_start_once_even_at_equal_phase_and_then_run_freely() {
+        let mut frame = session(true, false);
+        check(&frame, 0, 0, 0);
+        advance(&mut frame, 767.9);
+        assert!(frame.seq.last_tick > 768);
+        check(&frame, 1, 0, 1);
+        assert!(frame.devices.channels[0].gate_open());
+        advance(&mut frame, 770.0);
+        check(&frame, 1, 0, 1);
+        advance(&mut frame, 800.0);
+        advance(&mut frame, 816.0);
+        check(&frame, 1, 1, 1);
+        advance(&mut frame, 844.0);
+        advance(&mut frame, 1535.9);
+        check(&frame, 1, 2, 1); // (16 sixteenths) mod 7
+    }
+
+    #[test]
+    fn request_after_the_downbeat_waits_and_does_not_double_trigger() {
+        let mut frame = session(true, false);
+        advance(&mut frame, 767.9);
+        for channel in &mut frame.devices.channels {
+            channel.set_param(1, 2);
+        }
+        advance(&mut frame, 775.0);
+        check(&frame, 1, 0, 1);
+        advance(&mut frame, 1535.9); // force a pending TB gate on the former step
+        check(&frame, 2, 0, 2);
+    }
+
+    #[test]
+    fn legacy_and_vintage_retain_the_original_first_step() {
+        for (studio, vintage) in [(false, false), (false, true), (true, true)] {
+            let mut frame = session(studio, vintage);
+            advance(&mut frame, 767.9);
+            check(&frame, 1, 1, 0);
+        }
+    }
+}

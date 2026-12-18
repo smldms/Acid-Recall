@@ -1,7 +1,16 @@
 //! Live gestures do not belong in the song, macro banks or undo history.
 use crate::{app::App, midi::MidiMenu};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use orb_player::PadGrid;
 use std::time::Duration;
+
+const GRIDS: [(PadGrid, &str); 5] = [
+    (PadGrid::Off, "Q OFF"),
+    (PadGrid::Sixteenth, "Q 1/16"),
+    (PadGrid::Eighth, "Q 1/8"),
+    (PadGrid::Beat, "Q 1/4"),
+    (PadGrid::Bar, "Q BAR"),
+];
 
 const NAMES: [&str; 16] = [
     "ROLL 1/4",
@@ -11,14 +20,14 @@ const NAMES: [&str; 16] = [
     "REVERSE",
     "BRAKE",
     "FREEZE",
-    "STUTTER",
+    "GATE 332",
     "HP FILTER",
     "LP FILTER",
     "DUB ECHO",
-    "REVERB",
-    "CRUSH",
+    "IRON HALL",
+    "GHOST 5",
     "METAL",
-    "DESTROY",
+    "FURNACE",
     "SILENCE",
 ];
 const GREEN: Color32 = Color32::from_rgb(190, 215, 126);
@@ -34,6 +43,11 @@ const LOST_RELEASE_SECONDS: f64 = 4.0;
 pub(crate) struct Pads {
     latch: bool,
     active: u16,
+    strikes: u16,
+    sounding: u16,
+    pending: u16,
+    grid: PadGrid,
+    reset: u32,
     midi: u16,
     pointer: u16,
     touch: [Option<(u64, u64)>; 16],
@@ -59,7 +73,7 @@ impl Pads {
     fn edges(&mut self, before: u16) {
         let after = self.down();
         let pressed = after & !before;
-        // A single tape head is shared by the first two rows. A new gesture
+        // The first seven pads share one tape head. A new gesture
         // replaces its predecessor rather than stacking incompatible speeds.
         if !self.latch {
             self.active &= after | KILL;
@@ -73,13 +87,15 @@ impl Pads {
                 self.active &= !bit;
                 continue;
             }
-            if k < 8 {
-                self.active &= !0xff;
+            if k < 7 {
+                self.active &= !0x7f;
+                self.strikes &= !0x7f;
             }
             if k == 5 {
                 self.brake_started = self.now;
             }
             self.active |= bit;
+            self.strikes |= bit;
         }
         if after & KILL == 0 {
             self.armed = None;
@@ -91,6 +107,9 @@ impl Pads {
     }
     fn clear(&mut self) {
         self.active = 0;
+        self.strikes = 0;
+        self.sounding = 0;
+        self.pending = 0;
         self.armed = None;
         // Require release after an emergency, even if a controller repeats Note On.
         self.inhibited = self.down() & KILL != 0;
@@ -118,7 +137,7 @@ fn label(ui: &Ui, r: Rect, name: &str, size: f32, color: Color32) {
         color,
     );
 }
-fn header_button(ui: &Ui, r: Rect, name: &str, selected: bool) -> bool {
+fn header_button(ui: &Ui, r: Rect, name: &str, selected: bool) -> egui::Response {
     let resp = ui.interact(r, ui.scope_id().with(("pads-header", name)), Sense::click());
     ui.painter()
         .rect_filled(r, 3.0, if selected { GREEN } else { BORDER });
@@ -129,7 +148,7 @@ fn header_button(ui: &Ui, r: Rect, name: &str, selected: bool) -> bool {
         (r.width() / 5.5).clamp(8.0, 12.0),
         if selected { DARK } else { WHITE },
     );
-    resp.clicked()
+    resp
 }
 
 impl App {
@@ -169,8 +188,22 @@ impl App {
     pub(crate) fn begin_pad_frame(&mut self, ui: &Ui) {
         self.pads.visible = false;
         self.pads.protect(ui.input(|i| i.time));
-        if self.pads.now - self.pads.brake_started
-            > 120_000.0 / f64::from(self.panel.transport.tempo.clamp(20_000, 400_000))
+        if let Some(link) = &mut self.link {
+            let status = link.player().pad_status();
+            if status.reset != self.pads.reset {
+                self.pads.reset = status.reset;
+                self.clear_pads();
+            } else {
+                if status.active & !self.pads.sounding & (1 << 5) != 0 {
+                    self.pads.brake_started = self.pads.now;
+                }
+                self.pads.sounding = status.active;
+                self.pads.pending = status.pending;
+            }
+        }
+        if self.pads.pending & (1 << 5) == 0
+            && self.pads.now - self.pads.brake_started
+                > 120_000.0 / f64::from(self.panel.transport.tempo.clamp(20_000, 400_000))
         {
             self.pads.active &= !(1 << 5);
         }
@@ -202,11 +235,21 @@ impl App {
             self.pads.touch = [None; 16];
             self.pads.edges(before);
         }
+        let strikes = std::mem::take(&mut self.pads.strikes);
         if let Some(link) = &mut self.link {
-            link.player()
-                .performance_pads(self.pads.active, self.pads.crush);
+            link.player().stage_pads(
+                self.pads.active,
+                strikes,
+                self.pads.crush,
+                self.pads.grid,
+                self.pads.latch,
+            );
         }
-        if self.pads.armed.is_some() || self.pad_active(5) {
+        if self.pads.armed.is_some()
+            || self.pad_active(5)
+            || strikes | self.pads.pending != 0
+            || self.pads.sounding != self.pads.active
+        {
             ui.ctx().request_repaint_after(Duration::from_millis(12));
         }
     }
@@ -225,18 +268,40 @@ impl App {
             FontId::proportional((inside.width() / 22.0).clamp(10.0, 18.0)),
             GREEN,
         );
-        let bw = (inside.width() * 0.205).min(86.0);
+        let bw = (inside.width() * 0.177).min(86.0);
         let hb = |i: f32| {
             Rect::from_min_size(
                 pos2(inside.right() - bw - i * (bw + gap), inside.top()),
                 vec2(bw, hh),
             )
         };
-        if header_button(ui, hb(2.0), "CLEAR FX", false) {
+        let grid_name = GRIDS
+            .iter()
+            .find(|(grid, _)| *grid == self.pads.grid)
+            .unwrap()
+            .1;
+        let quantize = header_button(ui, hb(3.0), grid_name, self.pads.grid != PadGrid::Off)
+            .on_hover_text("Quantize FX starts · Amber = queued · Green = playing");
+        egui::Popup::menu(&quantize).show(|ui| {
+            ui.strong("QUANTIZE FX");
+            for (grid, name) in GRIDS {
+                if ui.selectable_label(grid == self.pads.grid, name).clicked() {
+                    if grid != self.pads.grid {
+                        self.clear_pads();
+                        self.pads.grid = grid;
+                    }
+                    ui.close();
+                }
+            }
+            ui.label("Amber = queued · Green = playing");
+            ui.label("Short HOLD = one hit on the grid");
+            ui.label("SILENCE always follows the safety hold");
+        });
+        if header_button(ui, hb(2.0), "CLEAR FX", false).clicked() {
             self.clear_pads();
         }
-        let hold = header_button(ui, hb(1.0), "HOLD", !self.pads.latch);
-        let latch = header_button(ui, hb(0.0), "LATCH", self.pads.latch);
+        let hold = header_button(ui, hb(1.0), "HOLD", !self.pads.latch).clicked();
+        let latch = header_button(ui, hb(0.0), "LATCH", self.pads.latch).clicked();
         if (hold && self.pads.latch) || (latch && !self.pads.latch) {
             self.clear_pads();
             self.pads.latch = latch;
@@ -361,14 +426,21 @@ impl App {
         }
         self.pads.edges(before);
         for (k, (&r, name)) in rects.iter().zip(NAMES).enumerate() {
-            let on = self.pad_active(k);
+            let on = if self.link.is_some() {
+                self.pads.sounding & (1 << k) != 0
+            } else {
+                self.pad_active(k)
+            };
+            let queued = self.pads.pending & (1 << k) != 0;
             let held = k == 15 && self.pads.armed.is_some();
-            let bg = if on {
+            let bg = if queued {
+                AMBER
+            } else if on {
                 if k == 15 { AMBER } else { GREEN }
             } else {
                 Color32::from_rgb(38, 40, 40)
             };
-            let fg = if on { DARK } else { WHITE };
+            let fg = if on || queued { DARK } else { WHITE };
             ui.painter().rect_filled(r, 5.0, bg);
             ui.painter().rect_stroke(
                 r,
@@ -386,6 +458,15 @@ impl App {
                 r
             };
             label(ui, text_rect, name, size, fg);
+            if queued {
+                label(
+                    ui,
+                    r.translate(vec2(0., h * 0.28)),
+                    "QUEUED",
+                    (size * 0.78).min(h * 0.19),
+                    DARK,
+                );
+            }
             if k == 15 {
                 let p = pos2(r.center().x, r.center().y - (h * 0.18).min(15.0));
                 let lock_color = if on { DARK } else { AMBER };
@@ -430,6 +511,20 @@ mod tests {
         p.pointer = mask;
         p.edges(old);
     }
+    #[test]
+    fn short_midi_hits_survive_note_off_and_gate_can_stack_with_a_roll() {
+        let mut app = App::new(crate::model::Panel::new(), None);
+        assert_eq!(app.pads.grid, PadGrid::Sixteenth);
+        for index in [0, 7, 3, 10, 15] {
+            app.pad_midi(index, true);
+            app.pad_midi(index, false);
+        }
+        assert_eq!(app.pads.active, 0);
+        assert_eq!(app.pads.strikes, (1 << 3) | (1 << 7) | (1 << 10));
+        app.clear_pads();
+        assert_eq!(app.pads.strikes, 0);
+    }
+
     #[test]
     fn tape_head_is_exclusive_but_other_effects_stack() {
         let mut p = Pads::default();
@@ -484,7 +579,12 @@ mod tests {
         assert_eq!(p.active, 0);
     }
 
-    fn paint(app: &mut App, ctx: &egui::Context, now: f64, events: Vec<egui::Event>) {
+    fn paint(
+        app: &mut App,
+        ctx: &egui::Context,
+        now: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440., 440.))),
             time: Some(now),
@@ -498,6 +598,48 @@ mod tests {
             app.end_pad_frame(ui);
         });
         result.textures_delta.clear();
+        result
+    }
+
+    #[test]
+    fn quantize_menu_selects_a_bar_without_hitting_a_pad_beneath_it() {
+        let ctx = egui::Context::default();
+        let mut a = App::new(crate::model::Panel::new(), None);
+        let click = |p| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        paint(&mut a, &ctx, 0., vec![]);
+        paint(&mut a, &ctx, 0.02, click(pos2(152., 40.)));
+        assert!(egui::Popup::is_any_open(&ctx));
+        let menu = paint(&mut a, &ctx, 0.2, vec![]);
+        let bar = menu
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Q BAR" => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .expect("bar should be selectable");
+        paint(&mut a, &ctx, 0.3, click(bar));
+        assert_eq!(a.pads.grid, PadGrid::Bar);
+        assert_eq!(a.pads.active, 0);
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     #[test]

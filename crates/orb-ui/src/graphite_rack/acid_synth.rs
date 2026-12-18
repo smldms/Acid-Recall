@@ -3,7 +3,7 @@
 use super::{ACID, App, DIM, INK, NOTES, Rack, Ui, button, egui, fitted_button_font, mix_knob, paint_mix_knob};
 use crate::midi::MidiMenu;
 use crate::studio::midi::acid::{Domain, Field};
-use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS};
+use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START};
 use orb_engine::studio::acid_synth::{PhraseLength, Slot};
 
 pub(super) const RATES: [(u16, &str); 5] = [
@@ -60,11 +60,23 @@ pub(super) fn phrase_length_picker(ui: &mut Ui, slot: &mut Slot, width: f32) -> 
     let initial = slot.length;
     let mut selected = initial;
     let count = match initial {
+        PhraseLength::Steps(1) => "1 step".into(),
         PhraseLength::Steps(n) => format!("{n} steps"),
         PhraseLength::Bars(1) => "1 bar".into(),
         PhraseLength::Bars(n) => format!("{n} bars"),
     };
     egui::ComboBox::from_id_salt("length").width(width).selected_text(count).show_ui(ui, |ui| {
+        ui.strong("Cycle in steps");
+        for group in 0..4 {
+            ui.horizontal(|ui| {
+                for n in 1 + 4 * group..=4 + 4 * group {
+                    if ui.selectable_value(&mut selected, PhraseLength::Steps(n), format!("{n:02}")).clicked() {
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.separator();
         for n in [1, 2, 4, 8, 16, 32, 64] {
             let label = if n == 1 { "1 bar".into() } else { format!("{n} bars") };
             ui.selectable_value(&mut selected, PhraseLength::Bars(n), label);
@@ -73,7 +85,7 @@ pub(super) fn phrase_length_picker(ui: &mut Ui, slot: &mut Slot, width: f32) -> 
             ui.selectable_value(&mut selected, PhraseLength::Bars(128), "128 bars (legacy)");
         }
         ui.separator();
-        for n in [16, 32, 64, 128] {
+        for n in [32, 64, 128] {
             ui.selectable_value(&mut selected, PhraseLength::Steps(n), format!("{n} steps"));
         }
     });
@@ -158,6 +170,9 @@ impl App {
                             } else if index == INDUSTRIAL_START {
                                 ui.separator();
                                 ui.strong("Industrial");
+                            } else if index == RAW_START {
+                                ui.separator();
+                                ui.strong("Raw");
                             }
                             if ui.selectable_label(index == preset && slot.user_preset.is_empty(), *name).clicked() {
                                 apply_preset(slot, index);

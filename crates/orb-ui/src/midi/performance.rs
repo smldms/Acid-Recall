@@ -13,14 +13,14 @@ const PADS: [&str; 15] = [
     "Reverse",
     "Brake",
     "Freeze",
-    "Stutter",
+    "Gate 332",
     "HP Filter",
     "LP Filter",
     "Dub Echo",
-    "Reverb",
-    "Crush",
+    "Iron Hall",
+    "Ghost 5",
     "Metal",
-    "Destroy",
+    "Furnace",
 ];
 
 fn index(id: &str, prefix: &str, n: usize) -> Option<usize> {
@@ -55,10 +55,10 @@ pub(super) fn extend_targets(out: &mut Vec<(String, Kind)>) {
     for i in 0..5 {
         out.push((format!("performance.solo{i}"), Kind::Button));
     }
-    for action in ["store", "recall", "new", "keep", "reset"] {
+    for action in ["store", "recall", "new", "keep", "reset", "evolve", "rate"] {
         out.push((format!("scene.{action}"), Kind::Button));
     }
-    for id in ["scene.morph", "scene.mutate"] {
+    for id in ["scene.morph", "scene.mutate", "scene.depth"] {
         out.push((id.into(), Kind::Knob));
     }
 }

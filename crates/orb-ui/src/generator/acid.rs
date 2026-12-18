@@ -8,6 +8,7 @@ pub(super) struct PadChange {
     pub row: usize,
     pub length: PhraseLength,
     pub ticks: u16,
+    pub old_grid: Option<(PhraseLength, u16)>,
     pub before: Vec<Step>,
     pub after: Vec<Step>,
 }

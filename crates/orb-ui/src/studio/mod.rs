@@ -78,7 +78,7 @@ pub struct StudioUi {
     pub(crate) live_patterns: live_patterns::LivePatterns,
     history: history::History,
     history_backup: Option<history::History>,
-    history_restoring: bool,
+    pub(crate) history_restoring: bool,
     proposals: [Option<transients::Proposal>; 8],
     wave_views: [WaveformCache; 9],
     warp_peaks: [warp_editor::WarpPeaks; 8],

@@ -170,8 +170,9 @@ fn st(x: f64) -> f32 {
 /// A TR-909.
 #[derive(Debug, Clone)]
 pub struct Tr909 {
+    studio_tick: Option<i32>,
     drum_bank: Option<Arc<crate::studio::drums::Bank>>,
-    /// Pattern-mode origin after a manual extended-pattern change; seeks restore absolute phase.
+    /// Pattern-mode origin after a Studio pattern change. Seeks restore absolute phase.
     extended_origin: i32,
     independent_hats: bool,
     closed_hat_level: Option<u8>,
@@ -241,6 +242,7 @@ impl Tr909 {
             p[1] = 16;
         }
         Tr909 {
+            studio_tick: None,
             drum_bank: None,
             extended_origin: 0,
             independent_hats: false,
@@ -458,12 +460,20 @@ impl SongDevice for Tr909 {
     /// Slot 1, 0x1002AAC0.
     fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) {
         let pending = self.live[PATTERN];
-        // The sequencer can advance past the exact bar tick between engine blocks.
-        // Latch during its first sixteenth, before deriving the new pattern's step.
-        if tick.rem_euclid(768) < 48
-            && pending != self.cur_pattern
-            && (self.pattern_length(self.cur_pattern) > 16 || self.pattern_length(pending) > 16)
-        {
+        let short_switch = self.studio_tick.filter(|_| {
+            pending != self.cur_pattern
+                && (self.pattern_length(self.cur_pattern) < 16 || self.pattern_length(pending) < 16)
+        });
+        // A short Studio loop starts at step zero even when its previous
+        // index matches. Preserve the existing extended-bank latch otherwise.
+        let switch = if let Some(previous) = short_switch {
+            crate::frame::studio_bar_edge(previous, tick, self.wrapped)
+        } else {
+            tick.rem_euclid(768) < 48
+                && pending != self.cur_pattern
+                && (self.pattern_length(self.cur_pattern) > 16 || self.pattern_length(pending) > 16)
+        };
+        if switch {
             self.cur_pattern = pending;
             self.pat_start = 768 * (tick / 768);
             self.extended_origin = self.pat_start;
@@ -478,7 +488,7 @@ impl SongDevice for Tr909 {
         let t = if shuffle != 0 { shuffled } else { tick };
         let base = if self.song_mode {
             self.pat_start
-        } else if len > 16 {
+        } else if len > 16 || (len < 16 && self.studio_tick.is_some()) {
             self.extended_origin
         } else {
             0
@@ -517,7 +527,7 @@ impl SongDevice for Tr909 {
             if s16 == 0 {
                 // the bar line: the pending pattern and the enable flag
                 let p = self.live[PATTERN];
-                if p != self.cur_pattern {
+                if p != self.cur_pattern && short_switch.is_none() {
                     self.cur_pattern = p;
                     self.pat_start = 768 * (tick / 768);
                     pat = p;
@@ -663,6 +673,10 @@ impl SongDevice for Tr909 {
 }
 
 impl ChannelDevice for Tr909 {
+    fn set_studio_tick(&mut self, previous: Option<i32>) {
+        self.studio_tick = previous;
+    }
+
     fn set_drum_bank(&mut self, bank: Option<Arc<crate::studio::drums::Bank>>) {
         self.drum_bank = bank;
     }

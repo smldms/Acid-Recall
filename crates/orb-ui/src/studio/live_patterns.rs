@@ -102,6 +102,12 @@ pub(crate) struct LivePatterns {
 }
 
 impl LivePatterns {
+    pub(crate) fn has_short_cycles(&self) -> bool {
+        self.synths.iter().flatten().any(|phrase| {
+            matches!(phrase.length, PhraseLength::Steps(1..=15))
+        })
+    }
+
     pub(crate) fn is_default(&self) -> bool {
         self.current == [0; 3] && self.synths.iter().all(Vec::is_empty) && self.sampler.is_empty()
     }

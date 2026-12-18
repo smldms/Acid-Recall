@@ -252,8 +252,17 @@ pub trait SongDevice: Send {
     }
 }
 
+/// First engine step of a bar, even when the block advanced past its exact tick.
+/// A switch requested later in the first sixteenth waits for the following bar.
+pub(crate) fn studio_bar_edge(previous: i32, tick: i32, starting: bool) -> bool {
+    let bar = 768 * (tick / 768);
+    tick.rem_euclid(768) < 48 && (previous < bar || (starting && previous == bar))
+}
+
 /// A mixer channel's sound source: TB-303 #1, #2, TR-808 or TR-909.
 pub trait ChannelDevice: SongDevice {
+    /// Previous transport tick for modern Studio pattern switches only.
+    fn set_studio_tick(&mut self, _previous: Option<i32>) {}
     /// Optional Studio tail bank. Keep another owner alive while replacing this on the callback.
     fn set_drum_bank(&mut self, _bank: Option<Arc<crate::studio::drums::Bank>>) {}
     fn set_independent_hats(&mut self, _independent: bool) {}
@@ -979,6 +988,12 @@ impl Frame {
         } else {
             [[0; 12]; 2]
         };
+        // The sequencer applies song events just before each step. Supply
+        // the prior tick so the devices can quantize a newly pending loop.
+        let previous = (self.studio.is_some() && !self.vintage).then_some(self.seq.last_tick);
+        for channel in &mut self.devices.channels {
+            channel.set_studio_tick(previous);
+        }
         if self.seq.tick(&mut self.devices) {
             // 0x1001F3B3: the tempo (globals +4) the step loop passes, into its local there
             self.stack_word = Some(self.seq.globals.tempo as i32);

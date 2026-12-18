@@ -13,6 +13,38 @@ TB patterns build a short recurring motif, weighted toward root/third/fifth on s
 Rests, octave moves, accents and slides add variation. Slides connect active notes, including
 the loop boundary, and inactive steps beyond the requested length are cleared.
 
+## POLYMETER
+
+Open **Options > Pattern Generator...** and choose **Hypnotic**, **Industrial** or **Raw**.
+Set the key and density, then press **Generate polymeter**. The four selected patterns
+share a sixteenth-note clock. In Pattern mode, the 909 marks the quarter notes while
+the 808 percussion and TB B continue through the bar line. In modern Studio, changing
+pattern number to or from a short loop starts the new pattern on step one at the next
+downbeat. Song loops and transport seeks still relocate playback.
+
+| Groove | TB A | TB B | TR-808 | TR-909 | Optional SYN A / B | Four-machine cycle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hypnotic | 16 | 15 | 12 | 16 | 5 / 12 | 15 bars |
+| Industrial | 16 | 13 | 7 | 16 | 7 / 13 | 91 bars |
+| Raw | 16 | 7 | 12 | 16 | 12 / 7 | 21 bars |
+
+Try **Industrial** in D Phrygian with 55% notes and 45% drums. Listen for the upper
+answer moving against the root. The bass can lean up one semitone while the response
+uses the fourth and minor sixth. Lock TB A and the 909, then generate again to change
+only the surrounding parts. For a custom loop, edit the step counts afterwards.
+
+This action works independently of LINK. It writes the selected TB patterns (even
+behind a synth), both drum patterns and enabled AcidSynth sequencers. **Layer locks**
+protect individual parts. **Lock 808** and **Lock 909** apply to this action only.
+Zero note or drum density writes rests to the corresponding unlocked parts.
+Tuning, sounds, shuffle and steps beyond each new loop are left in place.
+
+**Short synth cycles** switches participating synths to the lengths above at 1/16.
+With it off, synth phrases keep their current grid. Legacy bar phrases with a separate
+playback rate retain their original grid either way. **Undo Random** restores the whole
+generation together, including the previous lengths and rates, until the next edit to
+generated notes or grids. Save as a Studio project to retain synth layers.
+
 ## LINK TB
 
 The two **LINK** buttons show the same shared state. When enabled, clicking RND on either TB

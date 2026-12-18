@@ -5,6 +5,7 @@ use crate::{
 };
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
+const OVERVIEW: &str = "Pattern = one machine’s notes or hits. A scene stores all current patterns, sounds, levels, sends, FX, macros and mutes together. Transport and master level stay live.";
 const ACID: Color32 = Color32::from_rgb(193, 220, 128);
 const EDGE: Color32 = Color32::from_rgb(57, 62, 60);
 const DIM: Color32 = Color32::from_rgb(175, 183, 178);
@@ -100,12 +101,13 @@ impl Scenes {
             [12., 24., 100., 23.],
             "scene.store",
             if self.store == Store::Idle {
-                "STORE"
+                "STORE SCENE"
             } else {
                 "CANCEL"
             },
             self.store != Store::Idle,
         )
+        .on_hover_text(format!("{OVERVIEW}\nChoose a number after STORE. Press twice to overwrite. Includes an audible EVOLVE preview."))
         .clicked()
         {
             self.action(app, "scene.store", 1.);
@@ -117,6 +119,9 @@ impl Scenes {
             "RECALL",
             self.pending.is_none(),
         )
+        .on_hover_text(format!(
+            "{OVERVIEW}\nSelect a number, then RECALL. Targets and locks apply."
+        ))
         .clicked()
         {
             self.request(app, false);
@@ -134,21 +139,37 @@ impl Scenes {
             "Choose a memory to save".into()
         } else if self.phrase_due.is_some() {
             "Engine / length at next bar".into()
-        } else if let Some(n) = self.active {
+        } else if self.bank.slot(self.selected).is_some() {
+            let n = self.selected;
+            let name = self.bank.names[n].trim();
+            let state = if self.active != Some(n) {
+                "READY"
+            } else if self.modified {
+                "EDITED"
+            } else {
+                "LIVE"
+            };
             format!(
-                "MEMORY   {:02}   {}",
+                "{:02} · {} · {state}",
                 n + 1,
-                if self.modified { "* EDITED" } else { "ACTIVE" }
+                if name.is_empty() { "SCENE" } else { name }
             )
         } else {
-            "MEMORY".into()
+            "SCENES  ·  Patterns + mix + FX".into()
         };
         let full = ui.interact(
             s.r(135., 2., 242., 19.),
             egui::Id::unique("scene-status"),
-            Sense::hover(),
+            Sense::click(),
         );
-        full.on_hover_text(&status);
+        if full
+            .on_hover_text(format!(
+                "{status}\n{OVERVIEW}\nClick to name the selected scene."
+            ))
+            .clicked()
+        {
+            self.options = true;
+        }
         let short = if status.chars().count() > 32 {
             status.chars().take(30).collect::<String>() + "…"
         } else {
@@ -185,6 +206,15 @@ impl Scenes {
                 ui.painter()
                     .rect_filled(s.r(x + 3., 57., 20., 2.5), 0., color);
             }
+            let name = self.bank.names[i].trim();
+            let label = if self.bank.slot(i).is_none() {
+                "Empty".to_string()
+            } else if name.is_empty() {
+                "Scene".to_string()
+            } else {
+                name.to_owned()
+            };
+            let r = r.on_hover_text(format!("{number} · {label}\nSelect, then RECALL to switch the whole mix. Click the title above to edit the name."));
             if r.clicked() {
                 self.select(app, i);
             }
@@ -219,7 +249,7 @@ impl Scenes {
             Self::mark(app);
         }
         if s.button(ui, [282., 63., 88., 17.], "memory.clear", "CANCEL", false)
-            .on_hover_text("Cancel queued recall, recording or auto morph")
+            .on_hover_text("Cancel queued recall, preview, recording or auto morph")
             .clicked()
         {
             self.cancel(app);
@@ -239,7 +269,197 @@ impl Scenes {
             Self::mark(app);
         }
 
-        s.label(ui, 665., 12., "MORPH", ACID, 14.);
+        let scale = (rect.width() / 1300.).min(rect.height() / 84.);
+        if s.button(
+            ui,
+            [481., 3., 83., 18.],
+            "tab.evolve",
+            "EVOLVE",
+            !self.evolution.classic,
+        )
+        .on_hover_text("Develop the current loop in four phases. No second scene needed.")
+        .clicked()
+        {
+            self.evolution.classic = false;
+            self.auto = None;
+        }
+        if s.button(ui, [570., 3., 105., 18.], "tab.morph", "MORPH A/B", self.evolution.classic)
+            .on_hover_text("Blend two saved scenes. PATTERN and FULL can replace notes, lengths and machine selections. Switching here ends EVOLVE.")
+            .clicked()
+        {
+            self.stop_evolution(app, false);
+            self.evolution.classic = true;
+        }
+        if self.evolution.classic {
+            self.paint_morph(app, ui, s, scale);
+        } else {
+            self.paint_evolution(app, ui, s, scale);
+        }
+        if self.evolution.active() {
+            s.label(ui, 907., 13., "PREVIEW", ACID, 12.);
+            let layers = self.evolution.layers();
+            for (i, label) in ["TB A", "SYN A", "TB B", "SYN B", "808", "909", "SMP"]
+                .iter()
+                .enumerate()
+            {
+                let x = 891. + (i % 2) as f32 * 36.;
+                let y = 28. + (i / 2) as f32 * 14.;
+                s.label(
+                    ui,
+                    x,
+                    y,
+                    label,
+                    if layers[i] {
+                        ACID
+                    } else {
+                        Color32::from_gray(123)
+                    },
+                    10.,
+                );
+            }
+            ui.interact(s.r(867., 3., 82., 77.), egui::Id::unique("evolve-layers"), Sense::hover())
+                .on_hover_text("Green marks the layers changing now. KEEP writes this variation. RESET removes the overlay and keeps any live edits.");
+        } else {
+            s.label(ui, 907., 12., "MUTATE", ACID, 13.);
+            let mut amount = i32::from(self.amount);
+            let w = s.r(0., 0., 50., 48.).size().min_elem();
+            let k = Rect::from_center_size(s.r(907., 43., 0., 0.).min, vec2(w, w));
+            if mix_knob(ui, scale, "scene.mutate", "", k, &mut amount).changed() {
+                self.change_amount(app, amount as u16);
+            }
+            s.label(
+                ui,
+                907.,
+                74.,
+                &format!("{:.0}%", self.amount as f32 / 10.),
+                INK,
+                11.,
+            );
+        }
+        for (i, (id, label)) in [
+            ("scene.new", "NEW"),
+            ("scene.keep", "KEEP"),
+            ("scene.reset", "RESET"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let hint = if self.evolution.active() {
+                [
+                    "New seed for the next phrase",
+                    "Write the variation to the current patterns and stop EVOLVE",
+                    "Return to your own patterns, including live edits",
+                ]
+            } else {
+                [
+                    "New seed for Mutate and EVOLVE",
+                    "Keep this mutation",
+                    "Remove this mutation",
+                ]
+            };
+            if s.button(ui, [951., 6. + i as f32 * 25., 75., 22.], id, label, false)
+                .on_hover_text(hint[i])
+                .clicked()
+            {
+                self.action(app, id, 1.);
+            }
+        }
+        s.label(ui, 1081., 13., "TARGET", DIM, 11.);
+        if s.button(
+            ui,
+            [1146., 3., 139., 20.],
+            "memory.locks",
+            "LOCK / OPTIONS",
+            self.options,
+        )
+        .clicked()
+        {
+            self.options = !self.options;
+        }
+        for (i, label) in NAMES.iter().enumerate() {
+            let x = 1051. + (i % 4) as f32 * 60.;
+            let y = 28. + (i / 4) as f32 * 26.;
+            let locked = self.bank.locks[i] != 0;
+            let response = s
+                .button(
+                    ui,
+                    [x, y, 55., 22.],
+                    &format!("target.{i}"),
+                    label,
+                    self.bank.targets[i] && self.bank.locks[i] != ALL,
+                )
+                .on_hover_text("Click to target. Right-click for machine and parameter locks.");
+            if locked {
+                ui.painter().circle_filled(
+                    pos2(response.rect.right() - 3., response.rect.top() + 3.),
+                    2.5,
+                    WARN,
+                );
+            }
+            if response.secondary_clicked() {
+                self.options = true;
+                self.target_group = i;
+            }
+            if response.clicked() {
+                self.bank.targets[i] = !self.bank.targets[i];
+                Self::mark(app);
+            }
+        }
+        if self.options {
+            self.locks(app, ui);
+        }
+    }
+
+    fn paint_evolution(&mut self, app: &mut App, ui: &mut Ui, s: Strip, scale: f32) {
+        let active = self.evolution.active();
+        s.label(
+            ui,
+            765.,
+            12.,
+            &self.evolution.status(app.scene_ticks()),
+            if active { ACID } else { DIM },
+            11.,
+        );
+        if s.button(ui, [481., 29., 80., 25.], "scene.evolve", if active { "STOP" } else { "START" }, active)
+            .on_hover_text("Preview from the next bar. Accents, gates and dynamics evolve around the original attacks. Kick, pulse and phrase lengths stay fixed. STOP or Esc restores the source.")
+            .clicked()
+        {
+            self.toggle_evolution(app);
+        }
+        let mut depth = (f32::from(self.evolution.depth) * 0.999).round() as i32;
+        if mix_fader(ui, scale, "scene.depth", s.r(576., 36., 178., 11.), false, &mut depth)
+            .on_hover_text("Depth applies on the next change. Above 62% EVOLVE can also borrow nearby notes already in the phrase and scale.")
+            .changed()
+        {
+            self.evolution.depth = (depth as f32 / 0.999).round() as u16;
+        }
+        if s.button(
+            ui,
+            [769., 29., 81., 25.],
+            "scene.rate",
+            &format!("{} BAR", self.evolution.bars()),
+            false,
+        )
+        .on_hover_text(
+            "Time between variations. Change rate to restart the interval at the next bar.",
+        )
+        .clicked()
+        {
+            self.evolution.step_rate(app);
+        }
+        s.label(ui, 521., 68., "LIVE LOOP", DIM, 10.);
+        s.label(
+            ui,
+            665.,
+            68.,
+            &format!("DEPTH  {:.0}%", self.evolution.depth as f32 / 10.),
+            INK,
+            11.,
+        );
+        s.label(ui, 810., 68., "RATE", DIM, 10.);
+    }
+
+    fn paint_morph(&mut self, app: &mut App, ui: &mut Ui, s: Strip, scale: f32) {
         for side in 0..2 {
             let x = if side == 0 { 481. } else { 788. };
             let text = format!("{} {:02}", ["A", "B"][side], self.bank.ends[side] + 1);
@@ -267,7 +487,6 @@ impl Scenes {
                 }
             }
         }
-        let scale = (rect.width() / 1300.).min(rect.height() / 84.);
         let mut value = (f32::from(self.morph) * 0.999).round() as i32;
         if mix_fader(
             ui,
@@ -350,80 +569,6 @@ impl Scenes {
             self.bank.bars = (self.bank.bars + 1) % BARS.len();
             Self::mark(app);
         }
-
-        s.label(ui, 907., 12., "MUTATE", ACID, 13.);
-        let mut amount = i32::from(self.amount);
-        let w = s.r(0., 0., 50., 48.).size().min_elem();
-        let k = Rect::from_center_size(s.r(907., 43., 0., 0.).min, vec2(w, w));
-        if mix_knob(ui, scale, "scene.mutate", "", k, &mut amount).changed() {
-            self.change_amount(app, amount as u16);
-        }
-        s.label(
-            ui,
-            907.,
-            74.,
-            &format!("{:.0}%", self.amount as f32 / 10.),
-            INK,
-            11.,
-        );
-        for (i, (id, label)) in [
-            ("scene.new", "NEW"),
-            ("scene.keep", "KEEP"),
-            ("scene.reset", "RESET"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if s.button(ui, [951., 6. + i as f32 * 25., 75., 22.], id, label, false)
-                .clicked()
-            {
-                self.action(app, id, 1.);
-            }
-        }
-        s.label(ui, 1081., 13., "TARGET", DIM, 11.);
-        if s.button(
-            ui,
-            [1146., 3., 139., 20.],
-            "memory.locks",
-            "LOCK / OPTIONS",
-            self.options,
-        )
-        .clicked()
-        {
-            self.options = !self.options;
-        }
-        for (i, label) in NAMES.iter().enumerate() {
-            let x = 1051. + (i % 4) as f32 * 60.;
-            let y = 28. + (i / 4) as f32 * 26.;
-            let locked = self.bank.locks[i] != 0;
-            let response = s
-                .button(
-                    ui,
-                    [x, y, 55., 22.],
-                    &format!("target.{i}"),
-                    label,
-                    self.bank.targets[i] && self.bank.locks[i] != ALL,
-                )
-                .on_hover_text("Click to target. Right-click for machine and parameter locks.");
-            if locked {
-                ui.painter().circle_filled(
-                    pos2(response.rect.right() - 3., response.rect.top() + 3.),
-                    2.5,
-                    WARN,
-                );
-            }
-            if response.secondary_clicked() {
-                self.options = true;
-                self.target_group = i;
-            }
-            if response.clicked() {
-                self.bank.targets[i] = !self.bank.targets[i];
-                Self::mark(app);
-            }
-        }
-        if self.options {
-            self.locks(app, ui);
-        }
     }
 
     fn locks(&mut self, app: &mut App, ui: &Ui) {
@@ -435,6 +580,23 @@ impl Scenes {
             .vscroll(true)
             .show(ui.ctx(), |ui| {
                 let mut dirty = false;
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Scene {:02}", self.selected + 1));
+                    let mut name = self.bank.names[self.selected].clone();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .char_limit(18)
+                                .hint_text("Name this scene"),
+                        )
+                        .changed()
+                    {
+                        self.bank.set_name(self.selected, &name);
+                        dirty = true;
+                    }
+                });
+                ui.label(OVERVIEW);
+                ui.separator();
                 ui.label("Protection always takes priority over TARGET.");
                 ui.horizontal_wrapped(|ui| {
                     for (i, name) in NAMES.iter().enumerate() {
@@ -451,7 +613,7 @@ impl Scenes {
                     }
                     before != *value
                 };
-                ui.label("R = Recall    U = Mutate    M = Morph");
+                ui.label("R = Recall    U = Mutate / Evolve    M = Morph");
                 ui.horizontal(|ui| {
                     dirty |= flags(ui, &mut self.bank.locks[g]);
                     ui.strong("Whole machine");
@@ -474,7 +636,10 @@ impl Scenes {
                 ui.horizontal(|ui| {
                     ui.label(format!("Seed {}", self.bank.seed));
                     if ui
-                        .add_enabled(self.undo_keep.is_some(), egui::Button::new("Undo Keep"))
+                        .add_enabled(
+                            self.undo_keep.is_some() && !self.evolution.active(),
+                            egui::Button::new("Undo Mutate Keep"),
+                        )
                         .clicked()
                     {
                         self.reference = self.undo_keep.take();

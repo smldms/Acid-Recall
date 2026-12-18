@@ -203,7 +203,8 @@ impl Bank {
             copy!("studio.enabled":enabled,"studio.return":return_gain,"studio.predelay":predelay_ms,
                 "studio.low_cut":low_cut,"studio.high_cut":high_cut,"studio.width":width,
                 "studio.rumble.enabled":rumble.enabled,"studio.rumble.source":rumble.source,
-                "studio.rumble.sync":rumble.sync,"sampler.on":sampler_bus.enabled,
+                "studio.rumble.sync":rumble.sync,"studio.rumble.cadence":rumble.cadence,
+                "sampler.on":sampler_bus.enabled,
                 "sampler.level":sampler_bus.gain,"sampler.pan":sampler_bus.pan,"sampler.dist":sampler_bus.dist,
                 "sampler.delay":sampler_bus.delay,"sampler.send":sampler_bus.reverb_send);
             for (i, id) in KNOBS.iter().enumerate() {
@@ -216,7 +217,7 @@ impl Bank {
     }
 }
 
-fn rank(seed: u32, lane: usize, index: usize) -> u32 {
+pub(super) fn rank(seed: u32, lane: usize, index: usize) -> u32 {
     let mut x = seed
         .wrapping_add((lane as u32).wrapping_mul(0x9e3779b9))
         .wrapping_add(index as u32);

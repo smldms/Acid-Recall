@@ -70,8 +70,8 @@ fn a_song_reserves_one_pool() {
         "a sequencer holds one pool"
     );
     assert_eq!(copy, pool, "a tracks copy holds one pool");
-    // Account for exactly one fixed stereo history ring, the dub echo and four
-    // short room lines in the player, never one set per song or per scene.
+    // The tape and 5/16 throw share the original history budget. The 3/16
+    // dub echo and four room lines also remain one set per player.
     // Keep the original one-megabyte ceiling for devices, queues and snapshots.
     let pad_lines = ((1 << 19) + (1 << 17) + 1051 + 1559 + 1961 + 2593) * size_of::<[f32; 2]>();
     let reserved = 4 * pool + pad_lines;

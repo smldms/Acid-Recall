@@ -282,7 +282,6 @@ impl App {
     fn track_menu(&mut self, ui: &mut Ui, row: usize, column: usize) {
         ui.set_width(347.);
         ui.spacing_mut().item_spacing = vec2(5., 6.);
-        ui.spacing_mut().slider_width = 172.;
         let (name, native) = self.drum_labels(row, column);
         let color = self.machine_colors(row).0;
         ui.visuals_mut().selection.bg_fill = color.gamma_multiply(0.35);
@@ -370,46 +369,45 @@ impl App {
                 self.select_drum_sound(row, column, key);
             }
             ui.separator();
-            for trim in TRIMS.into_iter().chain([Trim::Shift]) {
-                let (key, _, mut v, min, max, _) = trim.spec(self.drum_lane(row, column));
-                let (label, suffix) = match trim {
-                    Trim::Tune => ("Tune", " st"),
-                    Trim::Decay => ("Decay", ""),
-                    Trim::Delay => ("Delay send", ""),
-                    Trim::Shift => ("Shift", " ms"),
-                };
-                let id = trim_id(row, column, key);
-                if ui
-                    .add(
-                        crate::midi::slider(ui, &mut v, min..=max)
-                            .text(label)
-                            .suffix(suffix),
-                    )
-                    .midi_menu(ui, &id)
-                    .changed()
-                {
-                    self.set_drum_trim(row, column, trim, v);
-                }
-            }
             let native_kick = column == 1 && self.source(row, column) == CLASSIC;
-            if column == 1 {
-                let mut impact = self.studio.settings.kits[row - 2].impact;
-                let id = trim_id(row, column, "impact");
-                if ui
-                    .add_enabled(
-                        native_kick,
-                        crate::midi::slider(ui, &mut impact, 0..=127).text("Impact"),
-                    )
-                    .midi_menu(ui, &id)
-                    .on_hover_text(
-                        "Shape the native kick attack and body. Zero bypasses the shaper.",
-                    )
-                    .on_disabled_hover_text("Select the original BD for kick shaping.")
-                    .changed()
-                {
-                    Arc::make_mut(&mut self.studio.settings.kits[row - 2]).impact = impact;
-                    self.tr_dirty();
+            let fields = if native_kick { 5 } else { 4 };
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::hover());
+            let w = r.width() / fields as f32;
+            for k in 0..fields {
+                let trim = [Trim::Tune, Trim::Decay, Trim::Delay, Trim::Shift].get(k).copied();
+                let (key, name, old, lo, hi, reset) = match trim {
+                    Some(t) => t.spec(self.drum_lane(row, column)),
+                    None => ("impact", "IMPACT",
+                        i32::from(self.studio.settings.kits[row-2].impact), 0, 127, 0),
+                };
+                let id = trim_id(row,column,key);
+                let area=Rect::from_min_size(r.min+vec2(w*k as f32,0.),vec2(w,r.height()));
+                let (resp,mut value) = super::sends::dial(ui, area, &id, old, (lo, hi), reset);
+                if resp.clicked() && matches!(trim, Some(Trim::Delay)) {
+                    value = if old==0 {99} else {0};
                 }
+                if value != old {
+                    if let Some(t) = trim {
+                        self.set_drum_trim(row,column,t,value);
+                    } else {
+                        Arc::make_mut(&mut self.studio.settings.kits[row-2]).impact = value as u8;
+                        self.tr_dirty();
+                    }
+                }
+                let (text, help) = match trim {
+                    Some(Trim::Tune) => (format!("{value:+} st"), "Pitch offset"),
+                    Some(Trim::Decay) => (value.to_string(), "127 preserves the original tail"),
+                    Some(Trim::Delay) => (value.to_string(), "Send to DELAY. Click for 99 or off"),
+                    Some(Trim::Shift) => (format!("{value} ms"), "Delay the start of each hit"),
+                    None => (value.to_string(), "Original BD attack and body. Zero bypasses Impact"),
+                };
+                resp.on_hover_text(format!("{help}. Drag vertically. Double-click to reset."));
+                let tint = if key=="delay_send" {super::FX} else {color};
+                let font=egui::FontId::proportional(11.);
+                ui.painter().text(area.center_top(),Align2::CENTER_TOP,name,font.clone(),tint);
+                let knob=Rect::from_center_size(area.center(),Vec2::splat(43.));
+                paint_mix_knob(ui, 1., knob, (value-lo) as f32/(hi-lo) as f32);
+                ui.painter().text(area.center_bottom(),Align2::CENTER_BOTTOM,text,font,INK);
             }
             ui.horizontal(|ui| {
                 if ui.small_button("Reset knobs").clicked() {
@@ -466,6 +464,8 @@ impl App {
         let mut v = current;
         if response.double_clicked() {
             v = neutral;
+        } else if response.clicked() && matches!(trim, Trim::Delay) {
+            v = if current == 0 { 99 } else { 0 };
         }
         if response.dragged_by(egui::PointerButton::Primary) {
             let delta = -response.drag_delta().y
@@ -507,7 +507,7 @@ impl App {
         let help = match trim {
             Trim::Tune => "Pitch offset from the original voice",
             Trim::Decay => "Extra tail trim. At 127 the original decay is unchanged",
-            Trim::Delay => "Send to the shared DELAY",
+            Trim::Delay => "Send to the shared DELAY. Click for 99 or off",
             Trim::Shift => "Shift each hit later",
         };
         let text = if response.dragged() {
@@ -520,7 +520,7 @@ impl App {
         let rect = if vertical {
             Rect::from_center_size(
                 area.center_bottom() - vec2(0., 3. * rack.scale),
-                vec2(57., 16.) * rack.scale,
+                vec2(45., 16.) * rack.scale,
             )
         } else {
             Rect::from_min_max(egui::pos2(dial.right(), area.top()), area.max)
@@ -651,6 +651,14 @@ impl App {
         }
     }
 
+    pub(super) fn set_tr_send(&mut self, row: usize, column: usize, value: i32) {
+        self.set_drum_trim(row, column, Trim::Delay, value);
+    }
+
+    pub(super) fn rack_delay_knob(&mut self, ui: &mut Ui, rack: Rack, row: usize, column: usize, area: Rect) {
+        self.trim_knob(ui, rack, row, column, Trim::Delay, area, true);
+    }
+
     pub(super) fn rack_sample_knobs(
         &mut self,
         ui: &mut Ui,
@@ -660,7 +668,7 @@ impl App {
         x: f32,
         y: f32,
     ) {
-        for (index, trim) in TRIMS.into_iter().enumerate() {
+        for (index, trim) in [Trim::Tune, Trim::Decay].into_iter().enumerate() {
             self.trim_knob(
                 ui,
                 rack,

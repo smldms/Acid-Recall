@@ -14,12 +14,14 @@ pub(crate) fn registered_controls() -> &'static [(String, String)] {
     CONTROLS.get_or_init(controls)
 }
 
+const TR_VOICES: [[&str; 11]; 2] = [
+    ["BD", "SD", "LT", "MT", "HT", "RS", "CP", "CB", "CY", "OH", "CH"],
+    ["BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CC", "RC"],
+];
+
 pub fn controls() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (machine, names) in [
-        ("808", ["BD","SD","LT","MT","HT","RS","CP","CB","CY","OH","CH"]),
-        ("909", ["BD","SD","LT","MT","HT","RS","CP","CH","OH","CC","RC"]),
-    ] {
+    for (machine, names) in ["808", "909"].into_iter().zip(TR_VOICES) {
         out.push((
             format!("studio.tr{machine}.1.impact"),
             format!("TR-{machine} / BD / Impact"),
@@ -369,7 +371,7 @@ impl App {
         }
         // A MIDI batch can change patch controls, but never either slot's sequence.
         let synth_controls = |s: &Settings| s.synth_slots.each_ref().map(|slot| {
-            (slot.patch, slot.preset, slot.macros, slot.sequence_enabled)
+            (slot.patch, slot.preset, slot.macros, slot.sequence_enabled, slot.gater)
         });
         let synth_before = synth_controls(&self.studio.settings);
         let space_before = self.studio.reverb_controls();
@@ -1115,6 +1117,18 @@ mod tests {
             }
             assert_eq!(app.studio.settings.synth_slots[1 - row], other);
         }
+    }
+
+    #[test]
+    fn editing_only_the_synth_gater_marks_the_project_and_audio_settings_dirty() {
+        let mut app = App::new(Panel::new(), None);
+        let mut router = Router::default();
+        let before = app.studio.revision;
+        move_cc(&mut app, &mut router, "acidsynth2.gater_enabled", 127, false);
+        assert!(app.doc.modified && app.studio.content);
+        assert_ne!(before, app.studio.revision);
+        assert!(app.studio.settings.synth_slots[1].gater.enabled);
+        assert!(!app.studio.settings.synth_slots[0].gater.enabled);
     }
 
     #[test]

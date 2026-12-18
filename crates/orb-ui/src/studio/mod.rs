@@ -458,7 +458,8 @@ impl App {
         let sounds: [Option<orb_engine::studio::AcidSound>; 2] = std::array::from_fn(|i| {
             let slot = &mut self.studio.settings.synth_slots[i];
             let sent = &mut self.studio.sent.synth_slots[i];
-            if slot.patch == sent.patch && slot.macros == sent.macros && slot.preset == sent.preset {
+            if slot.patch == sent.patch && slot.gater == sent.gater
+                && slot.macros == sent.macros && slot.preset == sent.preset {
                 return None;
             }
             let sound = orb_engine::studio::AcidSound::prepare(slot);

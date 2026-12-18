@@ -14,7 +14,7 @@ Start with Foundry-IRON-137.recall and see Foundry-IRON-137-FR.md for its eight 
 
 Open **Foundry-Live-137.recall** in Pattern mode. Start playback, press F12, select 5 in RECALL UNIT, press RECALL, then repeat for 6 four bars later. See Foundry-Live-137-FR.md for the eight-scene performance. The four hits and impulse response are embedded. The project is intended for alpha 10.
 
-Studio starts with master COMP and LIMIT enabled. Recall leaves compressor settings, routing and bypass alone. Intentional compressor bypass can be saved. Limiter bypass lasts for the session. The stereo-linked sample peak limiter follows the live pad bus with a −1 dBFS ceiling. Review DIST levels on older projects as Studio saturation now uses a gentler parallel curve.
+Studio starts with master COMP and LIMIT enabled. Recall leaves compressor settings, routing and bypass alone. Intentional compressor bypass can be saved. Limiter bypass lasts for the session. The stereo-linked sample peak limiter follows the live roll bus with a −1 dBFS ceiling. Review DIST levels on older projects as Studio saturation now uses a gentler parallel curve.
 
 In AcidSynth, choose an Atmos preset, open Chord and select **4-bar pad from TBs**. This replaces the selected synth phrase with two sustained voicings derived from active TB notes, accents and tuning. Use Undo Random to restore the previous grid. Reapply after tuning changes. The six appended factory presets may shift intermediate positions of normalized MIDI preset controls.
 
@@ -39,7 +39,7 @@ TB and SYN audio switches are independent of which editor is open. Right-click a
 1. Set 150 BPM, enable the 909 BD and choose Bunker with the 909 source. Start with low Depth. Bring in TB A. Press STORE, then memory 1.
 2. Select Cold Steel, mute the 808, target the percussion and raise MUTATE to 35%. The kick is protected by default. STORE into 2. Selecting a slot by itself only selects it. An occupied memory needs confirmation. Use Undo to recover the last overwrite.
 3. Open MORPH A/B. Select 1 and assign A, then select 2 and assign B. Enable the targets you want. Choose FULL, SOUND or PATTERN. Set 16 bars and start AUTO. Moving the fader takes over. FLIP exchanges the ends without moving the audible mix. Engine and incompatible length changes wait for the next bar.
-4. Ride Pressure and Space. A macro you move during the transition stays under your control until the next Recall or endpoint assignment. Then try Roll and Dub Echo. CLEAR FX releases the pads. Check the separate safety steps for SILENCE in stage-soak.md before use.
+4. Ride Pressure and Space. A macro you move during the transition stays under your control until the next Recall or endpoint assignment. Then try a roll and the individual TR echo sends. CLEAR releases the roll. Check the separate safety steps for SILENCE in stage-soak.md before use.
 5. For a drop, mute the 909, select 1, check the 909 target and choose 1 BAR. Press RECALL during the last bar of the break. Escape cancels an outstanding request. TEMP auditions on hold and queues a return on release.
 
 Recall uses the project's resident samples and impulse response. Replacing an asset used by a memory can invalidate it. Reload the original audio or overwrite that memory deliberately. Tempo, transport, master level and momentary gestures stay live. Open LOCK / OPTIONS for operation-specific protections. NEW changes the mutation seed, RESET returns to the reference, KEEP adopts the variation. Use the options panel to undo a Keep.

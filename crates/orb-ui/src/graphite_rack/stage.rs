@@ -66,7 +66,7 @@ struct Geometry {
     channels: [Rect; 5],
     macros: Rect,
     rumble: Rect,
-    pads: Rect,
+    gestures: Rect,
     master: Rect,
 }
 
@@ -85,7 +85,7 @@ impl Geometry {
         let right = Rect::from_min_max(pos2(split, rect.top()), rect.max);
         let mut rumble = right;
         // On a 1366x768 screen at 150%, hide secondary Rumble readouts
-        // and meter graduations before shrinking any pad below 44 points.
+        // and meter graduations before shrinking the four rolls below 44 points.
         let master_h = if small {
             rumble.set_height((rect.height() - 264.0).clamp(104.0, 125.0));
             (rect.height() - rumble.height() - 2.0 * gap - 227.0).clamp(30.0, 48.0)
@@ -94,7 +94,7 @@ impl Geometry {
             (rect.height() * 0.13).clamp(40.0, 104.0)
         };
         let master = Rect::from_min_max(pos2(split, rect.bottom() - master_h), rect.max);
-        let pads = Rect::from_min_max(
+        let gestures = Rect::from_min_max(
             pos2(split, rumble.bottom() + gap),
             pos2(rect.right(), master.top() - gap),
         );
@@ -115,7 +115,7 @@ impl Geometry {
             channels,
             macros: Rect::from_min_max(pos2(left.left(), y), left.max),
             rumble,
-            pads,
+            gestures,
             master,
         }
     }
@@ -330,6 +330,7 @@ impl App {
             self.studio_body(ui, body);
         }
         self.rack_editors(ui);
+        if !self.stage.performance { self.sends_window(ui.ctx()); }
     }
 
     fn performance_body(&mut self, ui: &mut Ui, body: Rect) {
@@ -344,8 +345,15 @@ impl App {
         section(ui, "live-rumble", g.rumble, |ui| {
             self.rumble_view(ui, g.rumble)
         });
-        section(ui, "live-pads", g.pads, |ui| self.pads_view(ui, g.pads));
-        self.live_master(ui, g.master);
+        let mut rolls = g.gestures;
+        rolls.min.y = rolls.bottom() - (rolls.height() * 0.34).clamp(83., 160.);
+        let sends = Rect::from_min_max(g.gestures.min, pos2(g.gestures.right(), rolls.top()-5.));
+        section(ui, "live-sends", sends, |ui| self.send_matrix(ui, sends));
+        let mut safety = g.master;
+        safety.min.x = g.master.right() - (g.master.width()*0.17).clamp(55.,88.);
+        let master = Rect::from_min_max(g.master.min, pos2(safety.left()-5.,g.master.bottom()));
+        self.live_master(ui, master);
+        section(ui, "live-rolls", rolls.union(safety), |ui| self.rolls_view(ui, rolls, safety));
     }
 
     fn studio_body(&mut self, ui: &mut Ui, body: Rect) {
@@ -971,7 +979,9 @@ impl App {
     }
 
     fn quick_controls(&mut self, ui: &mut Ui, rack: Rack, row: usize, rect: Rect) {
-        let col = rect.width() / 8.0;
+        let editing_synth = row < 2 && self.studio.settings.synth_slots[row].editing_synth();
+        let count = if editing_synth { 10 } else if row == 4 || (row >= 2 && (self.panel.vintage || self.stage.performance)) { 8 } else { 9 };
+        let col = rect.width() / count as f32;
         let cell = |i: usize| {
             Rect::from_min_size(
                 rect.min + vec2(col * i as f32, 0.0),
@@ -1184,7 +1194,26 @@ impl App {
                 INK,
             );
         }
-        if button(ui, rack, cell(7), ("quick-edit", row), "EDIT", false).clicked() {
+        if row < 2 {
+            self.sidechain_strip(ui, cell(7), row);
+            if editing_synth {
+                let gate = self.studio.settings.synth_slots[row].gater.enabled;
+                if accent_button(ui, rack, cell(8), ("voice",row), if gate {"VOICE •"} else {"VOICE"}, gate, SYN[row])
+                    .on_hover_text("Voice, output trim and TR-triggered gater")
+                    .clicked() {
+                    App::open_acid_voice(ui.ctx(), row);
+                }
+            }
+        } else if row < 4 && !self.panel.vintage && !self.stage.performance {
+            let key = egui::Id::unique("show-tr-sends");
+            let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+            if accent_button(ui, rack, cell(7), ("sends",row), "DLY ALL", open, FX)
+                .on_hover_text("Edit all 22 TR sends and both kit levels")
+                .clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(key,!open));
+            }
+        }
+        if button(ui, rack, cell(count-1), ("quick-edit", row), "EDIT", false).clicked() {
             if row == 4 {
                 self.studio.sampler_open = true;
             } else {
@@ -1284,7 +1313,7 @@ mod tests {
     use crate::model::Panel;
 
     #[test]
-    fn laptop_geometry_keeps_all_pads_fixed_and_all_channels_reachable() {
+    fn laptop_geometry_keeps_sends_and_rolls_fixed_and_all_channels_reachable() {
         for size in [vec2(1366.0, 768.0), vec2(1920.0, 1080.0)] {
             for dpi in [1.0, 1.25, 1.5] {
                 let viewport = size / dpi;
@@ -1298,10 +1327,10 @@ mod tests {
                 let idle = Geometry::fit(body, None);
                 for detail in 0..5 {
                     let g = Geometry::fit(body, Some(detail));
-                    assert_eq!(g.pads, idle.pads);
-                    assert!(g.pads.width() >= 261.0 && g.pads.height() >= 226.0);
+                    assert_eq!(g.gestures, idle.gestures);
+                    assert!(g.gestures.width() >= 261.0 && g.gestures.height() >= 226.0);
                     if dpi == 1.0 {
-                        assert!(g.pads.height() >= 256.0);
+                        assert!(g.gestures.height() >= 256.0);
                     }
                     assert!(g.macros.height() >= 120.0);
                     for pair in g.channels.windows(2) {
@@ -1312,9 +1341,9 @@ mod tests {
                         assert!(!g.macros.intersects(channel));
                         assert!(channel.height() >= 36.0);
                     }
-                    assert!(!g.master.intersects(g.pads));
-                    assert!(!g.pads.intersects(g.rumble));
-                    assert!(!g.pads.intersects(g.macros));
+                    assert!(!g.master.intersects(g.gestures));
+                    assert!(!g.gestures.intersects(g.rumble));
+                    assert!(!g.gestures.intersects(g.macros));
                 }
             }
         }
@@ -1499,7 +1528,9 @@ mod tests {
                 }
                 if live {
                     assert!(labels.contains(&"PERFORMANCE MACROS"));
-                    assert!(labels.contains(&"FX PADS"));
+                    assert!(labels.contains(&"ROLL"));
+                    assert!(labels.contains(&"SILENCE"));
+                    assert!(!labels.contains(&"FX PADS"));
                 }
                 // Validate the actual GPU input, including idle macro and rumble arcs.
                 for primitive in ctx.tessellate(output.shapes, output.pixels_per_point) {

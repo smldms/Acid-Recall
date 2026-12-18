@@ -164,7 +164,7 @@ impl Voice {
 mod tests {
     use super::*;
     use crate::frame::BLOCK;
-    use crate::studio::acid_presets::{ALLOY_START, PRESETS};
+    use crate::studio::acid_presets::{ALLOY_START, PRESETS, VOICE_START};
     use crate::studio::acid_synth::{Instrument, Slot};
     use crate::studio::fft::{Complex, Fft};
 
@@ -205,7 +205,7 @@ mod tests {
         let fft = Fft::new(WINDOW);
         let mut spectra: Vec<Vec<f64>> = Vec::new();
         let advance = 137.0 * 192.0 / (60.0 * f64::from(RATE));
-        for (i, (name, patch)) in PRESETS[ALLOY_START..].iter().enumerate() {
+        for (i, (name, patch)) in PRESETS[ALLOY_START..VOICE_START].iter().enumerate() {
             assert_eq!(patch.osc_mode, 5);
             assert_eq!(usize::from(patch.fm_algorithm), i % 4);
             assert!(!patch.mono && patch.compensated && patch.sub == 0.0);

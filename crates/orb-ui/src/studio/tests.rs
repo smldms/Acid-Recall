@@ -375,6 +375,8 @@ fn save_and_open_restore_embedded_sample_last_step_and_mix_settings() {
         let path = folder.path().join(format!("session.{extension}"));
         app.studio.settings.lanes[7].bars = 64;
         app.studio.settings.lanes[7].steps[1023] = 117;
+        // The legacy fixture predates factory level trims.
+        for slot in &mut app.studio.settings.synth_slots { slot.patch.trim_db = 0.0; }
         // A dormant patch belongs to its slot even while that slot plays its TB.
         app.studio.settings.synth_slots[0].macros[1] = 0.75;
         let synth = &mut app.studio.settings.synth_slots[1];
@@ -867,5 +869,33 @@ fn alloy_137_keeps_chords_track_echo_and_kick_independent_across_recalls() {
         let state = &audio.current_mut().frame.studio.as_ref().unwrap().settings;
         assert_eq!(state.synth_slots[1].preset, slot.preset);
         assert!(state.kits == *kits);
+    }
+}
+
+#[test]
+fn voice_137_recall_applies_the_calibrated_patch_and_gate_to_the_audio_engine() {
+    use orb_engine::studio::acid_presets::PRESETS;
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    app.open_now(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/demos/Foundry-VOICE-137.recall"));
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    assert_eq!(app.panel.transport.tempo, 137_000);
+    let scenes: Vec<_> = app.scenes.bank.snapshots().cloned().collect();
+    assert_eq!(scenes.len(), 8);
+    for i in [3, 0, 6, 2, 1, 7, 5, 4] {
+        let slot = &scenes[i].settings.synth_slots[1];
+        let index = [82, 83, 84, 85, 81, 76, 77, 74][i];
+        assert_eq!(slot.preset as usize, index);
+        assert_eq!(slot.patch, PRESETS[index].1);
+        assert_eq!(slot.gater.enabled, matches!(i, 0 | 2 | 3 | 5 | 6));
+        app.scene_midi(&format!("scene.{}", i+1), 1.);
+        app.scene_midi("scene.recall", 1.);
+        app.flush_studio_settings();
+        check_comp(&mut app, &mut audio, 1, true);
+        let b = &audio.current_mut().frame.studio.as_ref().unwrap().settings.synth_slots[1];
+        assert_eq!(b.gater, slot.gater);
+        assert_eq!(b.patch, slot.patch);
     }
 }

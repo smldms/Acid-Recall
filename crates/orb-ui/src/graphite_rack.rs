@@ -12,6 +12,7 @@ mod drum_brush;
 mod drop_tests;
 mod polymeter;
 mod iron;
+mod sends;
 mod stage;
 pub(crate) use stage::Stage;
 mod chord_lab;
@@ -334,7 +335,7 @@ pub(crate) fn machine_power_button(
     .midi_menu(ui, id)
 }
 
-fn paint_mix_knob(ui: &Ui, scale: f32, rect: Rect, position: f32) {
+pub(crate) fn paint_mix_knob(ui: &Ui, scale: f32, rect: Rect, position: f32) {
     let r = rect.width() * 0.43;
     let center = Pos2::new(rect.center().x, rect.top() + rect.width() * 0.5);
     ui.painter()
@@ -885,7 +886,7 @@ impl App {
     pub(crate) fn master_limiter_action(&mut self, response: egui::Response) {
         if response
             .on_hover_ui(|ui| {
-                ui.label("Stereo limiter · −1 dBFS sample peak · after FX pads");
+                ui.label("Stereo limiter · −1 dBFS sample peak · after rolls");
                 ui.label("No added latency. Recall keeps this setting.");
                 if self.master_limiter_enabled() {
                     ui.label(format!(
@@ -1211,13 +1212,14 @@ impl App {
                 Color32::from_rgb(25, 28, 28),
             );
             let knobs = if sample { &voices[i][..1] } else { voices[i] };
+            let pitch = if !self.panel.vintage && knobs.len() == 4 { 30.0 } else { 40.0 };
             for (parameter, &(id, label)) in knobs.iter().enumerate() {
                 self.rack_knob(
                     ui,
                     rack,
                     &format!("{section}.{id}"),
                     label,
-                    rack.rect(x + 12.0, y + 35.0 + parameter as f32 * 40.0, 22.0, 40.0),
+                    rack.rect(x + 12.0, y + 35.0 + parameter as f32 * pitch, 22.0, pitch),
                 );
             }
             if sample {
@@ -1225,6 +1227,9 @@ impl App {
             } else if i == 11 {
                 let tail_y = y + 35.0 + voices[i].len() as f32 * 40.0;
                 self.tail_knob(ui, rack, row, rack.rect(x + 12.0, tail_y, 22.0, 40.0), "DECAY");
+            }
+            if i != 0 && !self.panel.vintage {
+                self.rack_delay_knob(ui, rack, row, i, rack.rect(x+12., y+156., 22., 37.));
             }
             if i == 1 {
                 let r = &mut self.studio.settings.rumble;
@@ -1264,7 +1269,7 @@ impl App {
                 if button(
                     ui,
                     rack,
-                    rack.rect(x + 2.0, y + 174.0, 42.0, 18.0),
+                    rack.rect(x + 2.0, y + 129.0, 42.0, 18.0),
                     &id,
                     label,
                     original,
@@ -2184,12 +2189,13 @@ mod tests {
             let mut app = App::new(Panel::new(), None);
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, HEIGHT));
             let rack = Rack::fit(screen);
+            let pitch = if row == 3 { 30.0 } else { 40.0 };
             let pos = rack
                 .rect(
                     236.0 + instrument as f32 * 50.0,
-                    ROWS[row].0 + 35.0 + parameter as f32 * 40.0,
+                    ROWS[row].0 + 35.0 + parameter as f32 * pitch,
                     22.0,
-                    40.0,
+                    pitch,
                 )
                 .center();
             let before = app.panel.knob(id);

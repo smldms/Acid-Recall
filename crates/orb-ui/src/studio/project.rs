@@ -19,6 +19,7 @@ const CYCLES_MAGIC: &[u8; 8] = b"ORB338S9";
 // substitute classic drums and the old saturation when opening an IRON set.
 const IRON_MAGIC: &[u8; 8] = b"ORB338SA";
 const KIT_MAGIC: &[u8; 8] = b"ORB338SB";
+const VOICE_MAGIC: &[u8; 8] = b"ORB338SD";
 const ALLOY_MAGIC: &[u8; 8] = b"ORB338SC";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
@@ -62,6 +63,18 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    fn needs_voice(&self) -> bool {
+        use orb_engine::studio::acid_presets::VOICE_START;
+        std::iter::once(&self.settings)
+            .chain(self.scenes.snapshots().map(|s| &s.settings))
+            .flat_map(|s| &s.synth_slots)
+            .any(|slot| {
+                slot.patch.trim_db != 0.0
+                    || slot.gater != Default::default()
+                    || usize::from(slot.preset) >= VOICE_START
+            })
+    }
+
     /// Earlier readers would silently drop a send, bypass impact or replace an
     /// Alloy oscillator. Check dormant scenes and the active set alike.
     fn needs_alloy(&self) -> Result<bool, String> {
@@ -135,12 +148,9 @@ impl Project {
         }
         // Older readers ignore unknown TOML fields. Refuse that lossy round trip
         // once either instrument slot contains music or a customised dormant patch.
-        let has_synth_data = self
-            .metadata
-            .settings
-            .synth_slots
-            .iter()
-            .any(|slot| *slot != Default::default());
+        let mut legacy_slot = orb_engine::studio::acid_synth::Slot::default();
+        legacy_slot.patch.trim_db = 0.0;
+        let has_synth_data = self.metadata.settings.synth_slots.iter().any(|slot| *slot != legacy_slot);
         let needs_hybrid = self.metadata.settings.synth_slots.iter().any(|slot| {
             use orb_engine::studio::{acid_presets::EXPERIMENTAL_START, acid_synth::Patch};
             let patch = &slot.patch;
@@ -185,7 +195,10 @@ impl Project {
         let iron = uses_iron(&self.metadata.settings)
             || self.metadata.scenes.snapshots().any(|s| uses_iron(&s.settings));
         let custom = tr_audio::has_kits(&self.metadata);
-        let version = if self.metadata.needs_alloy()? {
+        let alloy = self.metadata.needs_alloy()?;
+        let version = if self.metadata.needs_voice() {
+            VOICE_MAGIC
+        } else if alloy {
             ALLOY_MAGIC
         } else if custom {
             KIT_MAGIC
@@ -238,12 +251,13 @@ impl Project {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let versions = [
             MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC,
-            MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC, KIT_MAGIC, ALLOY_MAGIC,
+            MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC, KIT_MAGIC, ALLOY_MAGIC, VOICE_MAGIC,
         ];
         if bytes.len() > MAX_BYTES || !versions.iter().any(|v| bytes.starts_with(&v[..])) {
-            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SC)".into());
+            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SD)".into());
         }
-        let alloy = bytes.starts_with(ALLOY_MAGIC);
+        let voice = bytes.starts_with(VOICE_MAGIC);
+        let alloy = voice || bytes.starts_with(ALLOY_MAGIC);
         let custom = bytes.starts_with(KIT_MAGIC) || alloy;
         let legacy_bar_grid = !custom && !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC) && !bytes.starts_with(IRON_MAGIC);
         let mut bytes = &bytes[8..];
@@ -251,6 +265,9 @@ impl Project {
             std::str::from_utf8(take(&mut bytes, MAX_METADATA_BYTES)?).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
+        if metadata.needs_voice() && !voice {
+            return Err("Gater, Voice and patch trim require a Studio SD project".into());
+        }
         if metadata.needs_alloy()? && !alloy {
             return Err("TR sends, kick impact and Alloy sounds require a Studio SC project".into());
         }
@@ -354,6 +371,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gater_and_trim_survive_even_when_only_used_in_a_stored_scene() {
+        let mut p = Project::decode(include_bytes!(
+            "../../../../assets/demos/Foundry-ALLOY-137.recall"
+        )).unwrap();
+        assert!(p.encode().unwrap().starts_with(ALLOY_MAGIC));
+        let scene = p.metadata.scenes.snapshots_mut().next().unwrap();
+        let s = &mut scene.settings.synth_slots[1];
+        s.gater.enabled = true;
+        s.gater.source = 3;
+        s.gater.instrument = 11;
+        s.gater.depth = 0.75;
+        s.patch.trim_db = -4.5;
+        let mut bytes = p.encode().unwrap();
+        assert!(bytes.starts_with(VOICE_MAGIC));
+        let copy = Project::decode(&bytes).unwrap();
+        assert_eq!(copy.metadata.scenes, p.metadata.scenes);
+        assert_eq!(copy.metadata.settings, p.metadata.settings);
+        bytes[..8].copy_from_slice(ALLOY_MAGIC);
+        assert!(Project::decode(&bytes).is_err());
+    }
+
+    #[test]
     fn alloy_header_preserves_tr_sends_kick_impact_and_scene_only_oscillators() {
         let mut p = Project::decode(include_bytes!(
             "../../../../assets/demos/Foundry-FORGE-137.recall"
@@ -384,6 +423,7 @@ mod tests {
         .unwrap();
         let slot = &mut p.metadata.scenes.snapshots_mut().next().unwrap().settings.synth_slots[0];
         slot.select_factory_preset(orb_engine::studio::acid_presets::ALLOY_START);
+        slot.patch.trim_db = 0.0; // Original untrimmed SC patch.
         let bytes = p.encode().unwrap();
         assert!(bytes.starts_with(ALLOY_MAGIC));
         assert_eq!(Project::decode(&bytes).unwrap().metadata.scenes, p.metadata.scenes);
@@ -462,6 +502,7 @@ mod tests {
         use orb_engine::studio::acid_presets::EXPERIMENTAL_START;
         let mut project = Project::decode(include_bytes!("../../../../assets/demos/Low-Orbit.recall")).unwrap();
         project.metadata.settings.synth_slots[0].select_factory_preset(EXPERIMENTAL_START);
+        project.metadata.settings.synth_slots[0].patch.trim_db = 0.0;
         let encoded = project.encode().unwrap();
         assert!(encoded.starts_with(HYBRID_SYNTH_MAGIC));
         let decoded = Project::decode(&encoded).unwrap();
@@ -544,6 +585,8 @@ mod tests {
     #[test]
     fn portable_roundtrip_retains_last_step_and_embedded_audio_and_rejects_corruption() {
         let mut settings = Settings::default();
+        // The legacy fixture predates factory level trims.
+        for slot in &mut settings.synth_slots { slot.patch.trim_db = 0.0; }
         settings.lanes[7].bars = 64;
         settings.lanes[7].steps[1023] = 109;
         for (i, bank) in settings.drum_patterns.iter_mut().enumerate() {

@@ -172,6 +172,7 @@ impl Preview {
                 .zip(&app.studio.settings.synth_slots)
             {
                 known.patch = live.patch;
+                known.gater = live.gater;
                 known.macros = live.macros;
                 known.preset = live.preset;
             }

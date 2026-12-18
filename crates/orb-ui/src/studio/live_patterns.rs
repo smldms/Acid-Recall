@@ -47,6 +47,7 @@ impl Phrase {
         next.edit_synth = s.edit_synth;
         next.sequence_enabled = s.sequence_enabled;
         next.patch = s.patch;
+        next.gater = s.gater;
         next.macros = s.macros;
         next.steps = [Step::default(); 16];
         next.legacy_128_bars = self.legacy;

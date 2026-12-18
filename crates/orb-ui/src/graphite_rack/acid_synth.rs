@@ -4,7 +4,7 @@ use super::{ACID, App, DIM, INK, NOTES, Rack, Ui, button, egui, fitted_button_fo
 use crate::midi::MidiMenu;
 use crate::studio::midi::acid::{Domain, Field};
 use orb_engine::studio::acid_presets::{
-    ALLOY_START, ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
+    ALLOY_START, ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START, VOICE_START,
 };
 use orb_engine::studio::acid_synth::{PhraseLength, Slot};
 
@@ -64,8 +64,9 @@ pub(super) fn apply_preset(slot: &mut Slot, index: usize) {
 pub(super) fn factory_bank(ui: &mut Ui, slot: &mut Slot) -> bool {
     let mut changed = false;
     ui.set_min_width(188.);
-    for index in (ALLOY_START..PRESETS.len()).chain(0..ALLOY_START) {
+    for index in (VOICE_START..PRESETS.len()).chain(ALLOY_START..VOICE_START).chain(0..ALLOY_START) {
         let heading = match index {
+            VOICE_START => Some("VOICE   /   Vocal textures"),
             ALLOY_START => Some("ALLOY   /   Industrial pads"),
             0 => Some("Factory"),
             EXPERIMENTAL_START => Some("Experimental"),
@@ -75,7 +76,7 @@ pub(super) fn factory_bank(ui: &mut Ui, slot: &mut Slot) -> bool {
             _ => None,
         };
         if let Some(title) = heading {
-            if index != ALLOY_START { ui.separator(); }
+            if index != VOICE_START { ui.separator(); }
             ui.colored_label(ACID, title);
         }
         let active = index == usize::from(slot.preset) && slot.user_preset.is_empty();
@@ -165,6 +166,11 @@ fn pinned_control(ui: &mut Ui, rack: Rack, row: usize, field: &Field, slot: &mut
         "mix" if slot.patch.osc_mode == 5 => "Metal",
         "detune" if slot.patch.osc_mode == 5 => "Drift",
         "fm_algorithm" if slot.patch.osc_mode == 5 => "Material",
+        "trim_db" => "Trim",
+        "gater_source" => "Gate TR", "gater_instrument" => "Trigger",
+        "gater_enabled" => "Gater", "gater_hold" => "Hold", "gater_depth" => "Gate %",
+        "gater_attack_ms" => "Gate A", "gater_release_ms" => "Gate R",
+        "compensated" => "Comp.", "mono" => "Voice", "glide" => "Glide",
         "wave_a" => "Table A", "wave_b" => "Table B", "mix" => "Balance",
         "filter_env" => "Filter env", "transpose_b" => "B transpose", "cutoff" => "Cutoff",
         "lfo_division" => "LFO div", "fm_ratio2" => "OP2 ratio", "fm_ratio3" => "OP3 ratio",
@@ -212,6 +218,14 @@ impl App {
             changed = true;
         }
         rack.text(ui, 30.0, y + 105.0, 9.0, "STEP RATE", DIM);
+        let gated = slot.gater.enabled;
+        if super::accent_button(
+            ui, rack, rack.rect(101.0, y + 94.0, 104.0, 22.0), (row, "acid-voice"),
+            if gated { "VOICE •" } else { "VOICE" }, gated, super::SYN[row],
+        ).on_hover_text("Voice, output trim and TR-triggered gater").clicked() {
+            self.panel.focus = row;
+            App::open_acid_voice(ui.ctx(), row);
+        }
         for (n, &(ticks, label)) in RATES.iter().enumerate() {
             if button(
                 ui, rack, rack.rect(28.0 + n as f32 * 36.0, y + 123.0, 34.0, 21.0),
@@ -381,6 +395,23 @@ mod tests {
                 assert!(app.undo_random(), "rack click must produce an undoable change");
             }
         }
+    }
+
+    #[test]
+    fn rack_voice_opens_the_selected_synth_without_toggling_the_gate() {
+        let ctx = Context::default();
+        let mut app = App::new(Panel::new(), None);
+        let slot = &mut app.studio.settings.synth_slots[1];
+        slot.enabled = true;
+        slot.edit_synth = Some(true);
+        slot.gater.enabled = true;
+        let before = slot.clone();
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, HEIGHT));
+        let rack = Rack::fit(canvas);
+        click(&ctx, &mut app, canvas, rack.rect(101.0, ROWS[1].0 + 94.0, 104.0, 22.0).center());
+        let id = egui::Id::unique("graphite-edit");
+        assert_eq!(ctx.data(|d| d.get_temp::<Option<usize>>(id)), Some(Some(1)));
+        assert_eq!(app.studio.settings.synth_slots[1], before);
     }
 
     #[test]

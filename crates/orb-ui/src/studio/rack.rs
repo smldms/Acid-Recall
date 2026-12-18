@@ -1000,10 +1000,25 @@ impl App {
             let h = (header_h - 8.).min(27.);
             let left = Rect::from_center_size(pos2(strip.left() + 25., cy), vec2(38., h));
             let right = Rect::from_center_size(pos2(strip.right() - 26., cy), vec2(40., h));
-            let middle = Rect::from_min_max(
+            let mut middle = Rect::from_min_max(
                 pos2(left.right() + 3., strip.top()),
                 pos2(right.left() - 3., strip.bottom()),
             );
+            // Keep individual sends one click away even when FIT hides the quick rows.
+            if i == 1 && !self.panel.vintage {
+                let key = egui::Id::unique("show-tr-sends");
+                let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+                let r = Rect::from_center_size(pos2(middle.right() - 31., cy), egui::vec2(60., h));
+                let show = ui.interact(r, ui.make_persistent_id("tr-show-all"), Sense::click())
+                    .on_hover_text("Both drum machines · edit 22 individual delay sends");
+                if show.clicked() {
+                    ui.ctx().data_mut(|d|d.insert_temp(key,!open));
+                }
+                p.rect_filled(r, 3., if open { FX } else { Color32::from_rgb(18,34,45) });
+                p.text(r.center(), Align2::CENTER_CENTER, "TR SENDS", FontId::proportional(10.5),
+                    if open { Color32::BLACK } else { FX });
+                middle.max.x = r.left() - 3.;
+            }
             let bypass = ui
                 .interact(left, ui.make_persistent_id(("fx-on", i)), Sense::click())
                 .midi_menu(ui, &key)

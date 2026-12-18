@@ -4,7 +4,7 @@ use super::{Bank, Mode, ROWS, Snapshot};
 use crate::{
     generator::Options,
     midi::{Kind, kind},
-    studio::midi::acid::{Domain, FIELDS},
+    studio::midi::acid::FIELDS,
 };
 use orb_engine::studio::{acid_synth::Slot, rumble::KNOBS};
 
@@ -35,6 +35,7 @@ pub(super) fn group(id: &str) -> usize {
 
 fn sound(to: &mut Slot, from: &Slot) {
     to.patch = from.patch;
+    to.gater = from.gater;
     to.macros = from.macros;
     to.preset = from.preset;
     to.user_preset.clone_from(&from.user_preset);
@@ -131,7 +132,7 @@ impl Bank {
                     if !matches!(field.id, "preset" | "audition")
                         && self.locked(&(tag.clone() + field.id), op)
                     {
-                        field.set_position(slot, field.position(from));
+                        field.copy_value(slot, from);
                     }
                 }
             }
@@ -448,7 +449,7 @@ pub(super) fn morph(a: &Snapshot, b: &Snapshot, amount: u16) -> Snapshot {
         o.drum_gain_db[i] = mix(a.drum_gain_db[i], b.drum_gain_db[i]);
         let (x, y, z) = (&a.synth_slots[i], &b.synth_slots[i], &mut o.synth_slots[i]);
         for field in FIELDS {
-            if matches!(field.domain, Domain::Unit | Domain::Ratio | Domain::Bipolar) {
+            if field.domain.continuous() {
                 field.set_position(
                     z,
                     mix(field.position(x) as f64, field.position(y) as f64) as f32,

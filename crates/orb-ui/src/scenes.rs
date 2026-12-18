@@ -760,6 +760,8 @@ mod tests {
         use crate::studio::project::Project;
         let live = scene();
         let mut other = live.clone();
+        // The legacy fixture predates factory level trims.
+        for slot in &mut other.settings.synth_slots { slot.patch.trim_db = 0.0; }
         other.settings.iron = [true; 2];
         other.settings.hat_tail = [3, 55];
         other.settings.drive_model = 2;
@@ -787,6 +789,8 @@ mod tests {
         let mut bank = Bank::default();
         for n in 0..8 {
             let mut s = scene();
+            // The legacy fixture predates factory level trims.
+            for slot in &mut s.settings.synth_slots { slot.patch.trim_db = 0.0; }
             s.seed = u64::MAX - n as u64;
             s.resources[n] = 123;
             s.macros.values[n] = 0.32;

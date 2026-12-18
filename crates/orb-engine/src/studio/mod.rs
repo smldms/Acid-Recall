@@ -11,6 +11,7 @@ mod drive;
 pub use bus::SamplerBusSettings;
 pub mod convolution;
 pub mod drums;
+pub mod gater;
 mod impact;
 pub mod iron;
 pub mod kit;
@@ -59,7 +60,7 @@ pub struct Settings {
     pub filters:[u16;5],
     #[serde(default, skip_serializing_if = "rumble::Rumble::is_default")]
     pub rumble: rumble::Rumble,
-    #[serde(default)]
+    #[serde(default = "acid_synth::legacy_slots")]
     pub synth_slots: [acid_synth::Slot; 2],
     /// Shared immutable banks; replacements retain the old bank until UI garbage collection.
     #[serde(default)]
@@ -189,6 +190,7 @@ pub struct PreparedSettings(Box<Settings>);
 #[derive(Clone, Copy, PartialEq)]
 pub struct AcidSound {
     patch: acid_synth::Patch,
+    gater: gater::Gater,
     macros: [f32; 4],
     preset: u8,
 }
@@ -196,11 +198,12 @@ pub struct AcidSound {
 impl AcidSound {
     pub fn prepare(slot: &mut acid_synth::Slot) -> Self {
         slot.sanitize_sound();
-        Self { patch: slot.patch, macros: slot.macros, preset: slot.preset }
+        Self { patch: slot.patch, gater: slot.gater, macros: slot.macros, preset: slot.preset }
     }
 
     pub fn apply(&self, slot: &mut acid_synth::Slot) {
         slot.patch = self.patch;
+        slot.gater = self.gater;
         slot.macros = self.macros;
         slot.preset = self.preset;
     }
@@ -314,6 +317,15 @@ impl Studio {
                 event => event,
             };
             instrument.live_event(event, tick, advance);
+        }
+    }
+
+    /// Called after the sequencer step, before rendering either synth or the native TR buses.
+    pub(crate) fn synth_gaters(&mut self, hits: &[[u64; 12]; 2], advance: f64, play: bool) {
+        for (synth, slot) in self.synths.iter_mut().zip(&self.settings.synth_slots) {
+            if slot.enabled {
+                synth.prepare_gater(slot.gater, hits, advance, play);
+            }
         }
     }
 

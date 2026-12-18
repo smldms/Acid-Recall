@@ -5,10 +5,12 @@ use crate::midi::MidiMenu;
 use crate::user_bank::{Sound, UserBank};
 use egui::{Color32, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
 use orb_engine::studio::acid_presets::{
-    ALLOY_START, ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
+    ALLOY_START, ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START, VOICE_START,
 };
 use orb_engine::studio::acid_synth::{LFO_DIVISIONS, Patch, Slot};
 use std::f32::consts::{PI, TAU};
+
+mod voice;
 
 const PANEL: Color32 = Color32::from_rgb(28, 31, 32);
 const SCREEN: Color32 = Color32::from_rgb(13, 17, 18);
@@ -17,23 +19,22 @@ const OCHRE: Color32 = Color32::from_rgb(237, 178, 112);
 const LILAC: Color32 = Color32::from_rgb(183, 163, 226);
 
 /// Vertical drag, arrow keys and the secondary-button MIDI menu share the same control.
-fn rotary(ui: &mut Ui, label: &str, value: &mut f32, ink: Color32, midi: &str, bipolar: bool) {
-    let min = if bipolar { -1.0 } else { 0.0 };
-    let span = 1.0 - min;
+fn rotary_control(ui: &mut Ui, value: &mut f32, ink: Color32, midi: &str, zero: f32, reset: Option<f32>) -> egui::Response {
     let size = ui.available_width().clamp(32.0, 46.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     let response = response.midi_menu(ui, midi);
     if response.clicked() { response.request_focus(); }
-    if bipolar && response.double_clicked_by(egui::PointerButton::Primary) { *value = 0.0; }
+    if let Some(v) = reset
+        && response.double_clicked_by(egui::PointerButton::Primary) { *value = v; }
     if response.dragged_by(egui::PointerButton::Primary) {
         let delta = ui.input(|i| -i.pointer.delta().y / if i.modifiers.shift { 800.0 } else { 145.0 });
-        *value = (*value + span * delta).clamp(min, 1.0);
+        *value = (*value + delta).clamp(0.0, 1.0);
     }
     if response.has_focus() {
         ui.input(|i| {
             let up = i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowRight);
             let down = i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowLeft);
-            *value = (*value + (i32::from(up) - i32::from(down)) as f32 * 0.01).clamp(min, 1.0);
+            *value = (*value + (i32::from(up) - i32::from(down)) as f32 * 0.01).clamp(0.0, 1.0);
         });
     }
     let center = rect.center();
@@ -45,12 +46,11 @@ fn rotary(ui: &mut Ui, label: &str, value: &mut f32, ink: Color32, midi: &str, b
     let arc = |start: f32, end: f32| (0..=32).map(|n| {
         position(start + (end - start) * n as f32 / 32.0, radius)
     }).collect::<Vec<_>>();
-    let fraction = (*value-min) / span;
+    let fraction = *value;
     let painter = ui.painter();
     painter.circle_filled(center, radius - 3.0, Color32::from_rgb(40, 44, 45));
     painter.add(egui::Shape::line(arc(0.0, 1.0), Stroke::new(2.5, BORDER)));
-    let zero = if bipolar { 0.5 } else { 0.0 };
-    if bipolar {
+    if zero > 0.0 {
         painter.line_segment([position(zero, radius-2.0),position(zero, radius+2.0)], Stroke::new(1.0, DIM));
     }
     if (fraction - zero).abs() > 0.0001 {
@@ -59,6 +59,17 @@ fn rotary(ui: &mut Ui, label: &str, value: &mut f32, ink: Color32, midi: &str, b
     painter.line_segment([position(fraction, radius * 0.47), position(fraction, radius * 0.74)], Stroke::new(2.0, INK));
     if response.has_focus() {
         painter.circle_stroke(center, radius + 3.0, Stroke::new(1.0, ink));
+    }
+    response
+}
+
+fn rotary(ui: &mut Ui, label: &str, value: &mut f32, ink: Color32, midi: &str, bipolar: bool) {
+    let zero = if bipolar { 0.5 } else { 0.0 };
+    let mut norm = if bipolar { (*value + 1.0) * 0.5 } else { *value };
+    let initial = norm;
+    let response = rotary_control(ui, &mut norm, ink, midi, zero, bipolar.then_some(zero));
+    if norm != initial {
+        *value = if bipolar { norm * 2.0 - 1.0 } else { norm };
     }
     let tip = if bipolar { "Double-click to reset to zero." } else { "Hold Shift for fine adjustment." };
     response.on_hover_text(format!("{label}: {:.0}%\nDrag or use arrow keys. {tip}", *value * 100.0));
@@ -316,6 +327,18 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
     let mut selected = None;
     let preset_id = target(row, "preset");
     Frame::new().fill(PANEL).inner_margin(Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        ui.label(RichText::new("VOICE   /   VOCAL TEXTURES").monospace().strong().color(LILAC));
+        ui.columns(4, |columns| {
+            for (i, (name, _)) in PRESETS.iter().enumerate().skip(VOICE_START) {
+                let column = &mut columns[(i - VOICE_START) % 4];
+                let label = name.trim_start_matches("Voice / ");
+                let active = slot.user_preset.is_empty() && usize::from(slot.preset) == i;
+                if column.selectable_label(active, label).midi_menu(column, &preset_id).clicked() {
+                    selected = Some(i);
+                }
+            }
+        });
+        ui.separator();
         // Keep the new sounds in sight even on narrow screens. Each column pairs
         // two contrasting articulations of one material.
         ui.label(RichText::new("ALLOY   /   ADDITIVE").monospace().strong().color(TEAL));
@@ -416,9 +439,10 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
     }
 }
 
-fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) -> (bool, bool) {
+fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank, live: &voice::Readout) -> (bool, bool) {
     let mut audition = false;
     let before = slot.patch;
+    let initial_gater = slot.gater;
     let initial_macros = slot.macros;
     let initial_preset = slot.preset;
     let initial_name = slot.user_preset.clone();
@@ -448,6 +472,16 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
         preset_browser(ui, row, slot, bank);
     }
     ui.add_space(5.0);
+    if voice::tabs(ui, row, slot, live) {
+        voice::panel(ui, row, slot, bank, live);
+    } else {
+        sound_panel(ui, slot, row, bank);
+    }
+    (before != slot.patch || initial_macros != slot.macros || initial_preset != slot.preset
+        || initial_name != slot.user_preset || initial_gater != slot.gater, audition)
+}
+
+fn sound_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) {
     let sounding = std::array::from_fn(|i|slot.macro_value(i));
     let p = &mut slot.patch;
     ui.columns(2, |cols| {
@@ -559,13 +593,7 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
             });
         });
     });
-    ui.collapsing("Voice, macro ranges and main panel", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut p.mono, "Mono");
-            ui.add(egui::Slider::new(&mut p.glide, 0.0..=1.0).text("Glide"))
-                .midi_menu(ui, &target(row, "glide"));
-            ui.checkbox(&mut p.compensated, "Drive compensation + mono bass");
-        });
+    ui.collapsing("Macro ranges and main panel", |ui| {
         for (i,key) in ["Timbre", "Movement", "Width", "Space"].into_iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(key);
@@ -596,7 +624,6 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
         }
     });
     matrix(ui, row, &mut slot.patch);
-    (before != slot.patch || initial_macros != slot.macros || initial_preset != slot.preset || initial_name != slot.user_preset, audition)
 }
 
 impl App {
@@ -606,6 +633,7 @@ impl App {
         let mut audition = false;
         self.user_bank.configure(self.settings.file.as_deref());
         self.user_bank.pins[row] = self.studio.main_panel.layout(row).to_vec();
+        let live = voice::Readout::capture(self, row);
         let slot = &mut self.studio.settings.synth_slots[row];
         egui::Window::new(format!("AcidSynth {} / Sound editor", ["A","B"][row]))
             .open(&mut open).default_width(690.0).default_height(700.0).min_width(540.0).vscroll(true)
@@ -620,7 +648,7 @@ impl App {
                     ui.painter().rect_filled(r, 1.0, SCREEN);
                     ui.painter().line_segment([c, c + Vec2::new(amount * 65.0, 0.0)], Stroke::new(4.0, LILAC));
                 });
-                (changed, audition) = patch_panel(ui, slot, row, &mut self.user_bank);
+                (changed, audition) = patch_panel(ui, slot, row, &mut self.user_bank, &live);
             });
         if self.studio.main_panel.layout(row) != self.user_bank.pins[row].as_slice() {
             self.studio.main_panel.set_layout(row, self.user_bank.pins[row].clone());
@@ -664,7 +692,7 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| { interaction = patch_panel(ui, slot, 1, &mut UserBank::default()); },
+            |ui| { interaction = patch_panel(ui, slot, 1, &mut UserBank::default(), &voice::Readout::default()); },
         );
         let mut labels = Vec::new();
         for clipped in &output.shapes { text_shapes(&clipped.shape, &mut labels); }
@@ -689,6 +717,63 @@ mod tests {
 
     fn position(labels: &[(String, Pos2)], text: &str) -> Pos2 {
         labels.iter().find(|(s,_)| s == text).unwrap_or_else(|| panic!("missing {text}")).1
+    }
+
+    #[test]
+    fn voice_tab_routes_each_drum_to_a_held_chord_and_keeps_its_gate_across_presets() {
+        let ctx = egui::Context::default();
+        let mut slot = Slot::default();
+        let notes = slot.steps;
+        let labels = frame(&ctx, &mut slot, vec![]);
+        click(&ctx, &mut slot, position(&labels, "VOICE"));
+        let labels = frame(&ctx, &mut slot, vec![]);
+        let pos = position(&labels, "GATER OFF");
+        panel_frame(&ctx, &mut slot, vec![egui::Event::PointerMoved(pos), primary(pos, true)]);
+        let (_, edit) = panel_frame(&ctx, &mut slot, vec![primary(pos, false)]);
+        assert_eq!(edit, (true, false));
+        assert!(slot.gater.enabled);
+        let labels = frame(&ctx, &mut slot, vec![]);
+        click(&ctx, &mut slot, position(&labels, "MONO"));
+        assert!(slot.patch.mono);
+        for (name, machine, hat) in [("TR-808", 3, 11), ("TR-909", 4, 8)] {
+            let labels = frame(&ctx, &mut slot, vec![]);
+            click(&ctx, &mut slot, position(&labels, name));
+            let labels = frame(&ctx, &mut slot, vec![]);
+            click(&ctx, &mut slot, position(&labels, "CH"));
+            assert_eq!((slot.gater.source, slot.gater.instrument), (machine, hat));
+        }
+        let labels = frame(&ctx, &mut slot, vec![]);
+        click(&ctx, &mut slot, position(&labels, "1/8"));
+        assert_eq!(slot.gater.hold, 2.);
+        let gate = slot.gater;
+        apply_preset(&mut slot, VOICE_START);
+        assert_eq!(slot.gater, gate);
+        assert_eq!(slot.steps, notes);
+        let labels = frame(&ctx, &mut slot, vec![]);
+        click(&ctx, &mut slot, position(&labels, "SOUND"));
+        let labels = frame(&ctx, &mut slot, vec![]);
+        position(&labels, "OSCILLATORS");
+        position(&labels, "GATER   909 / CH");
+    }
+
+    #[test]
+    fn direct_voice_access_reaches_the_knobs_and_restores_only_the_factory_trim() {
+        let ctx = egui::Context::default();
+        let mut slot = Slot::default();
+        apply_preset(&mut slot, VOICE_START);
+        let initial = slot.patch;
+        App::open_acid_voice(&ctx, 1);
+        let labels = frame(&ctx, &mut slot, vec![]);
+        for key in ["GLIDE", "TRIM", "DEPTH", "ATTACK", "HOLD", "RELEASE"] {
+            assert!(position(&labels, key).y < 530.0, "{key}");
+        }
+        slot.patch.trim_db = -16.0;
+        slot.patch.drive = 0.712;
+        let pos = position(&labels, "TRIM") + Vec2::new(0.0, 31.0);
+        click(&ctx, &mut slot, pos);
+        click(&ctx, &mut slot, pos);
+        assert_eq!(slot.patch.trim_db, initial.trim_db);
+        assert_eq!(slot.patch.drive, 0.712);
     }
 
     #[test]
@@ -725,7 +810,9 @@ mod tests {
             (ATMOS_START, "Vault"),
             (ALLOY_START - 1, "Abyss"),
             (ALLOY_START, "Monolith"),
-            (PRESETS.len() - 1, "Ash Choir"),
+            (VOICE_START - 1, "Ash Choir"),
+            (VOICE_START, "Crypt"),
+            (VOICE_START + 3, "Hollow Air"),
         ] {
             let labels = panel_frame(&ctx, &mut slot, vec![]).0;
             let current = PRESETS[usize::from(slot.preset)].0;

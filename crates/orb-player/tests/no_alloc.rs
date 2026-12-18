@@ -237,6 +237,7 @@ fn the_callback_does_not_allocate() {
     let mut studio = Box::new(orb_engine::studio::Studio::new(convolver()));
     for slot in &mut studio.settings.synth_slots {
         slot.enabled = true;
+        slot.gater.enabled = true;
         slot.steps[0].notes = [48, 55, 58, 62];
         slot.steps[0].gate_steps = 16;
     }

@@ -12,24 +12,10 @@ const GRIDS: [(PadGrid, &str); 5] = [
     (PadGrid::Bar, "Q BAR"),
 ];
 
-const NAMES: [&str; 16] = [
-    "ROLL 1/4",
-    "ROLL 1/8",
-    "ROLL 1/16",
-    "ROLL 1/32",
-    "REVERSE",
-    "BRAKE",
-    "FREEZE",
-    "GATE 332",
-    "HP FILTER",
-    "LP FILTER",
-    "DUB ECHO",
-    "IRON HALL",
-    "GHOST 5",
-    "METAL",
-    "FURNACE",
-    "SILENCE",
-];
+// Preserve the historic four MIDI addresses. Master SILENCE has a separate,
+// protected control, deliberately outside the quantised roll strip.
+const ROLLS: [&str; 4] = ["1/4", "1/8", "1/16", "1/32"];
+const ACTIONS: [usize; 5] = [0, 1, 2, 3, 15];
 const GREEN: Color32 = Color32::from_rgb(190, 215, 126);
 const WHITE: Color32 = Color32::from_rgb(232, 234, 231);
 const DARK: Color32 = Color32::from_rgb(29, 31, 32);
@@ -53,7 +39,6 @@ pub(crate) struct Pads {
     touch: [Option<(u64, u64)>; 16],
     silence_midi: bool,
     armed: Option<f64>,
-    brake_started: f64,
     inhibited: bool,
     now: f64,
     visible: bool,
@@ -73,29 +58,21 @@ impl Pads {
     fn edges(&mut self, before: u16) {
         let after = self.down();
         let pressed = after & !before;
-        // The first seven pads share one tape head. A new gesture
-        // replaces its predecessor rather than stacking incompatible speeds.
         if !self.latch {
             self.active &= after | KILL;
         }
-        for k in 0..15 {
+        for k in 0..ROLLS.len() {
             let bit = 1 << k;
             if pressed & bit == 0 {
                 continue;
             }
-            if self.latch && self.active & bit != 0 {
-                self.active &= !bit;
-                continue;
+            let release = self.latch && self.active & bit != 0;
+            self.active &= KILL;
+            self.strikes = 0;
+            if !release {
+                self.active |= bit;
+                self.strikes |= bit;
             }
-            if k < 7 {
-                self.active &= !0x7f;
-                self.strikes &= !0x7f;
-            }
-            if k == 5 {
-                self.brake_started = self.now;
-            }
-            self.active |= bit;
-            self.strikes |= bit;
         }
         if after & KILL == 0 {
             self.armed = None;
@@ -137,104 +114,19 @@ fn label(ui: &Ui, r: Rect, name: &str, size: f32, color: Color32) {
         color,
     );
 }
-// Distinguish the pad groups by both shape and hue. Keep amber and lime for
-// quantised / sounding actions and retain the independent SILENCE lock.
 fn motif(ui: &Ui, k: usize, r: Rect, color: Color32) {
-    let p = ui.painter();
-    let w = (r.width() * 0.43).clamp(23., 59.);
-    let h = (r.height() * 0.23).clamp(8., 25.);
-    let point = |x: f32, y: f32| r.center() + vec2((x - 0.5) * w, (y - 0.5) * h);
-    let path = |v: &[(f32, f32)]| {
-        p.add(egui::Shape::line(
-            v.iter().map(|&(x, y)| point(x, y)).collect(),
-            Stroke::new(1.7, color),
-        ));
-    };
-    match k {
-        0..=3 | 7 | 12 => {
-            let count = [2, 4, 8, 16, 0, 0, 0, 8, 0, 0, 0, 0, 5][k];
-            for i in 0..count {
-                let x = (i as f32 + 0.5) / count as f32;
-                let top = if k == 7 && ![0, 3, 6].contains(&i) {
-                    0.72
-                } else if k == 12 {
-                    i as f32 * 0.17
-                } else {
-                    0.1
-                };
-                p.line_segment(
-                    [point(x, top), point(x, 1.)],
-                    Stroke::new((w / count as f32 * 0.52).clamp(1.0, 6.), color),
-                );
-            }
-        }
-        4 => {
-            for x in [0.41, 0.87] {
-                path(&[(x, 0.), (x - 0.35, 0.5), (x, 1.), (x, 0.)]);
-            }
-        }
-        5 => path(&[
-            (0., 0.1),
-            (0.28, 0.1),
-            (0.43, 0.16),
-            (0.54, 0.31),
-            (0.62, 0.57),
-            (0.72, 0.93),
-            (1., 0.93),
-        ]),
-        6 => {
-            for x in [0.38, 0.62] {
-                p.line_segment([point(x, 0.), point(x, 1.)], Stroke::new(4., color));
-            }
-        }
-        8 => path(&[
-            (0., 1.),
-            (0.25, 1.),
-            (0.47, 0.11),
-            (0.55, 0.),
-            (0.65, 0.24),
-            (1., 0.24),
-        ]),
-        9 => path(&[
-            (0., 0.24),
-            (0.35, 0.24),
-            (0.45, 0.),
-            (0.53, 0.11),
-            (0.75, 1.),
-            (1., 1.),
-        ]),
-        10 | 11 => {
-            for i in 0..if k == 10 { 4 } else { 18 } {
-                let x = if k == 10 {
-                    i as f32 / 3.
-                } else {
-                    i as f32 / 17.
-                };
-                let t = (1. - x * 0.82) * if k == 10 || i % 3 == 0 { 0.5 } else { 0.24 };
-                p.line_segment(
-                    [point(x, 0.5 - t), point(x, 0.5 + t)],
-                    Stroke::new(if k == 10 { 3. } else { 1.35 }, color),
-                );
-            }
-        }
-        13 => path(&[
-            (0., 0.85),
-            (0.16, 0.),
-            (0.24, 1.),
-            (0.45, 0.13),
-            (0.55, 0.74),
-            (0.68, 0.04),
-            (0.81, 0.93),
-            (1., 0.42),
-        ]),
-        _ => path(&[
-            (0., 0.5),
-            (0.12, 0.),
-            (0.38, 0.),
-            (0.62, 1.),
-            (0.88, 1.),
-            (1., 0.5),
-        ]),
+    let count = 2 << k;
+    let w = (r.width() * 0.6).min(76.);
+    let h = (r.height() * 0.23).clamp(7., 27.);
+    for i in 0..count {
+        let x = r.center().x + ((i as f32 + 0.5) / count as f32 - 0.5) * w;
+        ui.painter().line_segment(
+            [
+                pos2(x, r.center().y - h * 0.5),
+                pos2(x, r.center().y + h * 0.5),
+            ],
+            Stroke::new((w * 0.5 / count as f32).clamp(1.0, 6.0), color),
+        );
     }
 }
 
@@ -254,7 +146,7 @@ fn header_button(ui: &Ui, r: Rect, name: &str, selected: bool) -> egui::Response
 
 impl App {
     pub(crate) fn pad_midi(&mut self, index: usize, down: bool) {
-        if index >= 16 || (index == 15 && !self.silence_midi_enabled() && down) {
+        if !ACTIONS.contains(&index) || (index == 15 && !self.silence_midi_enabled() && down) {
             return;
         }
         let pads = &mut self.pads;
@@ -295,18 +187,9 @@ impl App {
                 self.pads.reset = status.reset;
                 self.clear_pads();
             } else {
-                if status.active & !self.pads.sounding & (1 << 5) != 0 {
-                    self.pads.brake_started = self.pads.now;
-                }
                 self.pads.sounding = status.active;
                 self.pads.pending = status.pending;
             }
-        }
-        if self.pads.pending & (1 << 5) == 0
-            && self.pads.now - self.pads.brake_started
-                > 120_000.0 / f64::from(self.panel.transport.tempo.clamp(20_000, 400_000))
-        {
-            self.pads.active &= !(1 << 5);
         }
     }
 
@@ -347,7 +230,6 @@ impl App {
             );
         }
         if self.pads.armed.is_some()
-            || self.pad_active(5)
             || strikes | self.pads.pending != 0
             || self.pads.sounding != self.pads.active
         {
@@ -355,7 +237,7 @@ impl App {
         }
     }
 
-    pub(crate) fn pads_view(&mut self, ui: &mut Ui, rect: Rect) {
+    pub(crate) fn rolls_view(&mut self, ui: &mut Ui, rect: Rect, safety: Rect) {
         self.pads.visible = true;
         ui.painter()
             .rect_filled(rect, 4.0, Color32::from_rgb(21, 27, 34));
@@ -372,7 +254,7 @@ impl App {
         ui.painter().text(
             header.left_center(),
             Align2::LEFT_CENTER,
-            "FX PADS",
+            "ROLL",
             FontId::proportional((inside.width() / 22.0).clamp(10.0, 18.0)),
             crate::graphite_rack::FX,
         );
@@ -389,9 +271,9 @@ impl App {
             .unwrap()
             .1;
         let quantize = header_button(ui, hb(3.0), grid_name, self.pads.grid != PadGrid::Off)
-            .on_hover_text("Quantize FX starts · Amber = queued · Green = playing");
+            .on_hover_text("Quantize roll starts · Amber = queued · Green = playing");
         egui::Popup::menu(&quantize).show(|ui| {
-            ui.strong("QUANTIZE FX");
+            ui.strong("QUANTIZE ROLL");
             for (grid, name) in GRIDS {
                 if ui.selectable_label(grid == self.pads.grid, name).clicked() {
                     if grid != self.pads.grid {
@@ -403,9 +285,8 @@ impl App {
             }
             ui.label("Amber = queued · Green = playing");
             ui.label("Short HOLD = one hit on the grid");
-            ui.label("SILENCE always follows the safety hold");
         });
-        if header_button(ui, hb(2.0), "CLEAR FX", false).clicked() {
+        if header_button(ui, hb(2.0), "CLEAR", false).clicked() {
             self.clear_pads();
         }
         let hold = header_button(ui, hb(1.0), "HOLD", !self.pads.latch).clicked();
@@ -415,20 +296,19 @@ impl App {
             self.pads.latch = latch;
         }
         let w = (inside.width() - 3.0 * gap) * 0.25;
-        let h = (inside.height() - hh - 4.0 * gap) * 0.25;
+        let h = inside.height() - hh - gap;
         if w < 8.0 || h < 8.0 {
             self.clear_pads();
             return;
         }
-        let rects: [Rect; 16] = std::array::from_fn(|i| {
-            Rect::from_min_size(
-                pos2(
-                    inside.left() + (i % 4) as f32 * (w + gap),
-                    header.bottom() + gap + (i / 4) as f32 * (h + gap),
-                ),
+        let mut rects = [Rect::NOTHING; 16];
+        rects[15] = safety;
+        for (i, rect) in rects.iter_mut().take(4).enumerate() {
+            *rect = Rect::from_min_size(
+                pos2(inside.left() + i as f32 * (w + gap), header.bottom() + gap),
                 vec2(w, h),
-            )
-        });
+            );
+        }
         let enabled = ui.is_enabled() && ui.input(|i| i.focused);
         if !enabled {
             self.clear_pads();
@@ -473,7 +353,8 @@ impl App {
         // must originate on the pad, never from a drag entering or re-entering it.
         touch_seen |= self.pads.touch_mask() != 0;
         let mut quick = None;
-        for (k, &r) in rects.iter().enumerate() {
+        for k in ACTIONS {
+            let r = rects[k];
             let response = ui.interact(
                 r,
                 ui.scope_id().with(("live-pad", k)),
@@ -533,7 +414,10 @@ impl App {
             ui.ctx().request_repaint();
         }
         self.pads.edges(before);
-        for (k, (&r, name)) in rects.iter().zip(NAMES).enumerate() {
+        for k in ACTIONS {
+            let r = rects[k];
+            let h = r.height();
+            let name = if k == 15 { "SILENCE" } else { ROLLS[k] };
             let on = if self.link.is_some() {
                 self.pads.sounding & (1 << k) != 0
             } else {
@@ -541,27 +425,15 @@ impl App {
             };
             let queued = self.pads.pending & (1 << k) != 0;
             let held = k == 15 && self.pads.armed.is_some();
-            let group = [
-                crate::graphite_rack::FX,
-                Color32::from_rgb(177, 160, 250),
-                Color32::from_rgb(90, 213, 183),
-                Color32::from_rgb(255, 132, 100),
-            ][k / 4];
-            let bg = if queued {
+            let group = crate::graphite_rack::FX;
+            let bg = if queued || (on && k == 15) {
                 AMBER
             } else if on {
-                if k == 15 { AMBER } else { GREEN }
+                GREEN
+            } else if k == 15 {
+                Color32::from_rgb(37, 32, 28)
             } else {
-                if k == 15 {
-                    Color32::from_rgb(37, 32, 28)
-                } else {
-                    [
-                        Color32::from_rgb(34, 53, 66),
-                        Color32::from_rgb(46, 42, 66),
-                        Color32::from_rgb(30, 53, 51),
-                        Color32::from_rgb(63, 40, 38),
-                    ][k / 4]
-                }
+                Color32::from_rgb(34, 53, 66)
             };
             let fg = if on || queued { DARK } else { WHITE };
             ui.painter().rect_filled(r, 5.0, bg);
@@ -578,7 +450,11 @@ impl App {
                 ),
                 egui::StrokeKind::Inside,
             );
-            let size = (w / 7.3).clamp(8.0, 16.0);
+            let size = if k == 15 {
+                (r.width() / 6.).clamp(8., 12.)
+            } else {
+                (w / 5.).clamp(10., 19.)
+            };
             let text_rect = if k != 15 && !queued && h >= 38. {
                 motif(
                     ui,
@@ -587,7 +463,7 @@ impl App {
                     if on { DARK } else { group },
                 );
                 r.translate(vec2(0., h * 0.205))
-            } else if k == 15 {
+            } else if k == 15 && h >= 38. {
                 r.translate(vec2(0.0, (h * 0.17).min(13.0)))
             } else {
                 r
@@ -602,7 +478,7 @@ impl App {
                     DARK,
                 );
             }
-            if k == 15 {
+            if k == 15 && h >= 38. {
                 let p = pos2(r.center().x, r.center().y - (h * 0.18).min(15.0));
                 let lock_color = if on { DARK } else { AMBER };
                 let radius = (h * 0.18).clamp(5.0, 13.0);
@@ -647,7 +523,7 @@ mod tests {
         p.edges(old);
     }
     #[test]
-    fn short_midi_hits_survive_note_off_and_gate_can_stack_with_a_roll() {
+    fn short_roll_survives_note_off_and_retired_mappings_are_inert() {
         let mut app = App::new(crate::model::Panel::new(), None);
         assert_eq!(app.pads.grid, PadGrid::Sixteenth);
         for index in [0, 7, 3, 10, 15] {
@@ -655,19 +531,19 @@ mod tests {
             app.pad_midi(index, false);
         }
         assert_eq!(app.pads.active, 0);
-        assert_eq!(app.pads.strikes, (1 << 3) | (1 << 7) | (1 << 10));
+        assert_eq!(app.pads.strikes, 1 << 3);
         app.clear_pads();
         assert_eq!(app.pads.strikes, 0);
     }
 
     #[test]
-    fn tape_head_is_exclusive_but_other_effects_stack() {
+    fn rolls_are_exclusive_and_old_fx_are_inert() {
         let mut p = Pads::default();
         press(&mut p, 1 | 1024);
         press(&mut p, 1 | 2 | 1024);
-        assert_eq!(p.active, 2 | 1024);
+        assert_eq!(p.active, 2);
         press(&mut p, 1 | 1024);
-        assert_eq!(p.active, 1024);
+        assert_eq!(p.active, 0);
         press(&mut p, 0);
         assert_eq!(p.active, 0);
     }
@@ -677,18 +553,18 @@ mod tests {
             latch: true,
             ..Default::default()
         };
-        press(&mut p, 1024 | KILL);
+        press(&mut p, 1 | KILL);
         p.protect(0.20);
         press(&mut p, 0);
-        assert_eq!(p.active, 1024);
+        assert_eq!(p.active, 1);
         press(&mut p, KILL);
         for i in 1..=7 {
             p.protect(0.2 + i as f64 * 0.1);
             press(&mut p, KILL);
         }
-        assert_eq!(p.active, 1024 | KILL);
+        assert_eq!(p.active, 1 | KILL);
         press(&mut p, 0);
-        assert_eq!(p.active, 1024);
+        assert_eq!(p.active, 1);
         assert!(p.armed.is_none());
     }
     #[test]
@@ -729,7 +605,11 @@ mod tests {
         };
         let mut result = ctx.run_ui(raw, |ui| {
             app.begin_pad_frame(ui);
-            app.pads_view(ui, Rect::from_min_size(pos2(20., 20.), vec2(400., 400.)));
+            app.rolls_view(
+                ui,
+                Rect::from_min_size(pos2(20., 20.), vec2(400., 140.)),
+                Rect::from_min_size(pos2(330., 330.), vec2(80., 70.)),
+            );
             app.end_pad_frame(ui);
         });
         result.textures_delta.clear();
@@ -817,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn two_fingers_play_simultaneous_pads_and_cancellation_releases_everything() {
+    fn second_finger_changes_roll_and_cancellation_releases_everything() {
         use egui::TouchPhase::{Cancel, Start};
         let ctx = egui::Context::default();
         let mut a = App::new(crate::model::Panel::new(), None);
@@ -835,11 +715,11 @@ mod tests {
             0.01,
             vec![
                 touch(1, Start, pos2(67., 90.)),
-                touch(2, Start, pos2(267., 260.)),
+                touch(2, Start, pos2(267., 90.)),
             ],
         );
-        assert_eq!(a.pads.active, 1 | 1024);
-        paint(&mut a, &ctx, 0.02, vec![touch(2, Cancel, pos2(267., 260.))]);
+        assert_eq!(a.pads.active, 4);
+        paint(&mut a, &ctx, 0.02, vec![touch(2, Cancel, pos2(267., 90.))]);
         assert_eq!(a.pads.active, 0);
     }
 }

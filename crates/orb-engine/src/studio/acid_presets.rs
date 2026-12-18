@@ -1,11 +1,46 @@
-//! Factory patches for AcidSynth. Patch values use the same normalized range as the editor.
+//! Factory patches for AcidSynth. Output trims are stored in dB alongside the sound.
 use super::acid_synth::{ModRoute, Patch};
+#[path = "acid_voice.rs"]
+mod voice;
 
 /// First index in the experimental bank; older project and MIDI preset numbers stay stable.
 pub const EXPERIMENTAL_START: usize = 24;
 
+/// Output offsets in stable MIDI program order. Measured in stereo at 137 BPM on
+/// held chords, a chord change, single notes, a bass run, stabs and open macros.
+/// Aim near -22 LUFS for beds and keep percussion transients and mono bass distinct.
+/// These static gains leave envelope shape, drive response and song faders alone.
+const TRIMS_DB: [f32; VOICE_START + voice::BANK.len()] = [
+    // Original sounds, 0..24
+    -2.5, -4.5,  2.5, -4.0, -3.0, -4.5, -5.0, -5.0,
+    -5.0,  4.0,  2.0, -2.5, -4.0, -4.5, -5.5, -3.5,
+    -8.0, -6.0, -7.5, -5.0, -2.0,  1.0,  2.0, -5.5,
+    // Experimental, 24..36
+    -2.5, -0.5, -4.5, -2.5, -1.5, 4.0, -1.0, 3.0, 4.0, -1.0, 3.5, 1.5,
+    // Industrial, 36..60
+     1.0,  0.5,  0.0,  1.5, -2.5, 2.0,  1.5, -1.0,
+    -0.5, -0.5,  4.0,  3.5,  0.5, 3.0,  4.0,  3.0,
+     4.0,  4.0, -9.0, -2.0, -1.0, 4.0,  2.0,  1.5,
+    // Raw, Atmos, Alloy and Voice
+    -2.5, -2.5, -3.5,  1.0,  1.5, -1.0, -1.0, -1.0,
+    -1.0, -4.5, -0.5, -2.0, -2.5, -1.0,
+    -2.5, -6.5, -4.0, -1.0, -3.5, -5.5, -3.0, -3.0,
+    -2.0, -3.5, -3.0,  0.5,
+];
+
+type FactoryBank = [(&'static str, Patch); TRIMS_DB.len()];
+
+const fn calibrated(mut bank: FactoryBank) -> FactoryBank {
+    let mut i = 0;
+    while i < bank.len() {
+        bank[i].1.trim_db = TRIMS_DB[i];
+        i += 1;
+    }
+    bank
+}
+
 /// Stable display order for the patch browser.
-pub const PRESETS: &[(&str, Patch)] = &[
+pub const PRESETS: &[(&str, Patch)] = &calibrated([
     (
         "Pad / Low Orbit",
         Patch {
@@ -674,10 +709,16 @@ pub const PRESETS: &[(&str, Patch)] = &[
     ("Alloy / Arc Flash", ARC_FLASH),
     ("Alloy / Lattice", LATTICE),
     ("Alloy / Ash Choir", ASH_CHOIR),
-];
+    voice::BANK[0],
+    voice::BANK[1],
+    voice::BANK[2],
+    voice::BANK[3],
+]);
 
 /// Four additive materials. Two different articulations per material, all polyphonic.
 pub const ALLOY_START: usize = 74;
+/// Formant-based sounds start after the eight original Alloy articulations.
+pub const VOICE_START: usize = 82;
 
 const ALLOY: Patch = Patch {
     osc_mode: 5, compensated: true, sub: 0.0, lfo_sync: 1, lfo_depth: 0.82,
@@ -989,6 +1030,10 @@ impl super::acid_synth::Slot {
 }
 
 #[cfg(test)]
+#[path = "acid_levels.rs"]
+mod levels;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::studio::acid_synth::Slot;
@@ -1000,7 +1045,8 @@ mod tests {
         assert_eq!(RAW_START - INDUSTRIAL_START, 24);
         assert_eq!(ATMOS_START - RAW_START, 8);
         assert_eq!(ALLOY_START - ATMOS_START, 6);
-        assert_eq!(PRESETS.len() - ALLOY_START, 8);
+        assert_eq!(VOICE_START - ALLOY_START, 8);
+        assert_eq!(PRESETS.len() - VOICE_START, voice::BANK.len());
         assert!(PRESETS.len() <= 128);
         for (index, (name, patch)) in PRESETS.iter().enumerate().skip(EXPERIMENTAL_START) {
             if index < INDUSTRIAL_START { assert!(name.starts_with("Experimental / ")); }

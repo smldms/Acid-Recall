@@ -236,8 +236,7 @@ fn allowed(id: &str) -> bool {
         return false;
     }
     if let Some((_, f)) = crate::studio::midi::acid::target(id) {
-        use crate::studio::midi::acid::Domain;
-        return matches!(f.domain, Domain::Unit | Domain::Ratio | Domain::Bipolar);
+        return f.domain.continuous();
     }
     matches!(midi::kind(id), Some(Kind::Knob | Kind::Fader))
         && !matches!(

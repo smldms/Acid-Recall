@@ -82,9 +82,23 @@ pub struct Patch {
     pub glide: f32,
     /// Optional level compensation and bass-safe stereo spread.
     pub compensated: bool,
+    /// Post-chorus output level of this sound, independent of the shared TB fader.
+    /// Old projects without a trim keep unity gain.
+    pub trim_db: f32,
 }
 
 impl Patch {
+    pub const TRIM_MIN_DB: f32 = -24.0;
+    pub const TRIM_MAX_DB: f32 = 6.0;
+
+    fn safe_trim_db(&self) -> f32 {
+        if self.trim_db.is_finite() {
+            self.trim_db.clamp(Self::TRIM_MIN_DB, Self::TRIM_MAX_DB)
+        } else {
+            0.0
+        }
+    }
+
     pub fn lfo_hz(&self) -> f32 {
         0.04 + 6.0 * self.lfo_rate.powi(2)
     }
@@ -95,7 +109,7 @@ impl Patch {
 
     /// Defaults for old projects, leaving the additional stages bypassed.
     pub const INIT: Self = Self {
-        mono: false, glide: 0.0, compensated: false, macro_ranges: [[0.0, 1.0]; 4],
+        mono: false, glide: 0.0, compensated: false, trim_db: 0.0, macro_ranges: [[0.0, 1.0]; 4],
         wave_a: 0.0, wave_b: 0.5, detune: 0.0, mix: 0.5,
         attack: 0.05, release: 0.25, cutoff: 0.75, resonance: 0.0,
         lfo_rate: 0.25, lfo_sync: 0, lfo_division: 9, lfo_depth: 0.0, decay: 0.0, sustain: 1.0,
@@ -162,7 +176,11 @@ pub struct Slot {
     pub preset: u8,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub user_preset: String,
+    #[serde(default = "legacy_patch")]
     pub patch: Patch,
+    /// Kept with the phrase when selecting a different factory or user patch.
+    #[serde(skip_serializing_if = "super::gater::Gater::is_default")]
+    pub gater: super::gater::Gater,
     pub macros: [f32; 4],
     pub steps: [Step; 16],
     pub step_ticks: u16,
@@ -179,6 +197,16 @@ pub struct Slot {
     prepared: phrase::Prepared,
 }
 
+// Files predating AcidSynth have no synth_slots. A missing patch must not mark
+// such a project as requiring a newer reader just because program 0 now has trim.
+fn legacy_patch() -> Patch {
+    Patch { trim_db: 0.0, ..super::acid_presets::PRESETS[0].1 }
+}
+
+pub(super) fn legacy_slots() -> [Slot; 2] {
+    std::array::from_fn(|_| Slot { patch: legacy_patch(), ..Slot::default() })
+}
+
 impl Default for Slot {
     fn default() -> Self {
         let mut steps = [Step::default(); 16];
@@ -187,6 +215,7 @@ impl Default for Slot {
         Self {
             enabled: false, tb_enabled: None, edit_synth: None, sequence_enabled: true,
             preset: 0, user_preset: String::new(), patch: super::acid_presets::PRESETS[0].1,
+            gater: Default::default(),
             macros: [0.5, 0.35, 0.45, 0.25], steps, step_ticks: 192,
             length: PhraseLength::default(), legacy_bar_ticks: None, legacy_128_bars: false,
             tail: Vec::new(), prepared: Default::default(),
@@ -292,6 +321,7 @@ impl Slot {
 
     /// Validate patch controls without traversing the stored phrase during live sound edits.
     pub fn sanitize_sound(&mut self) {
+        self.gater.sanitize();
         self.macros = self.macros.map(unit);
         self.preset = self.preset.min((super::acid_presets::PRESETS.len() - 1) as u8);
         let p = &mut self.patch;
@@ -307,6 +337,7 @@ impl Slot {
             }
         }
         p.glide = unit(p.glide);
+        p.trim_db = p.safe_trim_db();
         for range in &mut p.macro_ranges { *range = range.map(unit); }
         p.transpose_b = p.transpose_b.clamp(-24, 24);
         p.osc_mode = p.osc_mode.min(5);
@@ -458,8 +489,10 @@ pub(super) struct Instrument {
     glide_pitch: f32,
     side_low: [f32; 2],
     compensated: bool,
+    trim_gain: f32,
     tb_gain: f32,
     pub(super) dry: Block,
+    gater: super::gater::Envelope,
     lfo: f32,
     pub(super) modulation: f32,
     low: f32,
@@ -478,13 +511,29 @@ impl Default for Instrument {
             live: super::acid_live::Queue::default(),
             voices: [Voice::default(); VOICES], last_step: None, last_tick: None, blend: 0.0,
             mono: false, glide_pitch: 0.0, side_low: [0.0; 2], compensated: false,
-            tb_gain: 1.0, dry: [0.0; crate::frame::BLOCK],
+            trim_gain: 1.0, tb_gain: 1.0, dry: [0.0; crate::frame::BLOCK],
+            gater: Default::default(),
             modulation: 0.0, lfo: 0.0, low: 0.0, band: 0.0, chorus_line: [0.0; 1024], chorus_index: 0, chorus_phase: 0.0, history: [0.0; 512], write: 0,
         }
     }
 }
 
 impl Instrument {
+    pub(super) fn prepare_gater(
+        &mut self, config: super::gater::Gater, hits: &[[u64; 12]; 2], advance: f64, playing: bool,
+    ) {
+        // Do not reopen a muted pad's release on Stop. Auditions and live keys bypass
+        // the gate while stopped, even if a silent phrase left it completely closed.
+        if !playing && config.enabled && self.gater.active() && self.live.next.is_none()
+            && !self.voices.iter().any(|v| v.live_key.is_some()) {
+            self.gater.close();
+            return;
+        }
+        let fresh = config.enabled && !self.gater.active()
+            && self.voices.iter().all(|v| v.increment == 0.0);
+        self.gater.begin(config, hits, advance, playing, fresh);
+    }
+
     pub(super) fn live_event(&mut self, event: super::acid_live::Event, tick: f64, advance: f64) {
         use super::acid_live::{Event, Pending};
         let now = self.live.sample;
@@ -650,6 +699,11 @@ impl Instrument {
         }
         self.mono = p.mono;
         self.compensated = p.compensated;
+        // The initial fade-in already starts at zero. During playback, interpolate
+        // live edits across the block so the gain never jumps between samples.
+        let trim = 10.0_f32.powf(p.safe_trim_db() * 0.05);
+        if self.blend == 0.0 { self.trim_gain = trim; }
+        let trim_step = (trim - self.trim_gain) / bus.len() as f32;
         let glide_rate = 1.0 / (1.0 + RATE * 0.32 * p.glide * p.glide);
         let [timbre, motion, width, space]: [f32; 4] = std::array::from_fn(|i| slot.macro_value(i));
         let next_lfo = if p.lfo_sync == 0 {
@@ -827,6 +881,9 @@ impl Instrument {
             }
             self.chorus_index = (self.chorus_index + 1) & 1023;
             self.chorus_phase = (self.chorus_phase + 0.38 / RATE).fract();
+            self.trim_gain += trim_step;
+            out *= self.trim_gain;
+            out = self.gater.apply(out);
             if slot.tb_enabled.is_none() {
                 *sample += (out - *sample) * self.blend;
                 self.tb_gain = 1.0 - self.blend;
@@ -837,6 +894,7 @@ impl Instrument {
             }
         }
         if play && slot.enabled { self.last_tick = Some(tick + bus.len() as f64 * advance); }
+        self.trim_gain = trim;
         self.lfo = next_lfo;
         if !slot.enabled && self.blend == 0.0 {
             *self = Self { tb_gain: self.tb_gain, ..Self::default() };

@@ -5,23 +5,7 @@ use crate::live_macros::ProjectMidi;
 use eframe::egui;
 use std::collections::BTreeMap;
 
-const PADS: [&str; 15] = [
-    "Roll 1/4",
-    "Roll 1/8",
-    "Roll 1/16",
-    "Roll 1/32",
-    "Reverse",
-    "Brake",
-    "Freeze",
-    "Gate 332",
-    "HP Filter",
-    "LP Filter",
-    "Dub Echo",
-    "Iron Hall",
-    "Ghost 5",
-    "Metal",
-    "Furnace",
-];
+const ROLLS: [&str; 4] = ["1/4", "1/8", "1/16", "1/32"];
 
 fn index(id: &str, prefix: &str, n: usize) -> Option<usize> {
     id.strip_prefix(prefix)?
@@ -49,7 +33,7 @@ pub(super) fn extend_targets(out: &mut Vec<(String, Kind)>) {
         out.push((format!("performance.macro{i}"), Kind::Knob));
         out.push((format!("scene.{}", i + 1), Kind::Button));
     }
-    for i in 0..15 {
+    for i in 0..ROLLS.len() {
         out.push((format!("performance.pad{i}"), Kind::Button));
     }
     for i in 0..5 {
@@ -75,8 +59,8 @@ pub(super) fn title(id: &str) -> Option<String> {
     if let Some(i) = index(id, "performance.bank", 2) {
         return Some(format!("Macro bank {}", ["A", "B"][i]));
     }
-    if let Some(i) = index(id, "performance.pad", 15) {
-        return Some(format!("FX Pad / {}", PADS[i]));
+    if let Some(i) = index(id, "performance.pad", ROLLS.len()) {
+        return Some(format!("Roll / {}", ROLLS[i]));
     }
     if let Some(i) = index(id, "performance.macro", 8) {
         return Some(format!("Macro {} / Active bank", i + 1));
@@ -283,7 +267,7 @@ impl App {
                 .inputs
                 .retain(|a| ports.iter().any(|p| p.name == a.name));
             self.midi.router.reset();
-            self.midi.error = Some("Disconnected MIDI input. Held notes and pads released.".into());
+            self.midi.error = Some("Disconnected MIDI input. Held notes and rolls released.".into());
         }
     }
 
@@ -337,7 +321,7 @@ impl App {
         }
         if self.midi.learning.is_some() {
             // Learning another command must not eat the release of a held effect.
-            if !down && let Some(i) = binding.and_then(|b| index(&b.target, "performance.pad", 15))
+            if !down && let Some(i) = binding.and_then(|b| index(&b.target, "performance.pad", ROLLS.len()))
             {
                 self.midi.router.buttons.insert(key, false);
                 self.pad_midi(i, false);
@@ -362,7 +346,7 @@ impl App {
                 if prior == Some(down) {
                     return false;
                 }
-                if let Some(i) = index(&id, "performance.pad", 15) {
+                if let Some(i) = index(&id, "performance.pad", ROLLS.len()) {
                     self.pad_midi(i, down);
                 } else if down {
                     if let Some((row, key)) = pattern(&id) {
@@ -490,7 +474,7 @@ mod tests {
     #[test]
     fn project_bindings_reject_silence_master_and_conflicts_with_existing_controls() {
         let mut app = App::new(Panel::new(), None);
-        assert!(kind("performance.pad15").is_none());
+        for retired in 4..=15 { assert!(kind(&format!("performance.pad{retired}")).is_none()); }
         let make = |n, id: &str| Binding {
             input: 0,
             channel: 1,
@@ -531,7 +515,7 @@ mod tests {
             input: 0,
             channel: 1,
             controller: 44,
-            target: "performance.pad12".into(),
+            target: "performance.pad2".into(),
         };
         app.settings.midi.assign(local.clone());
         let mut project = ProjectMidi::default();

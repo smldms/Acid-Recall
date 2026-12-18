@@ -1049,6 +1049,17 @@ impl Frame {
         };
         let advance = f64::from(self.seq.globals.tempo) * crate::seq::TEMPO_STEP / BLOCK as f64;
         let start_tick = (self.seq.pos - advance * BLOCK as f64).max(0.0);
+        // Both gater paths share the current tick's hits, including shifted samples.
+        // Capture before the synth strips so no gate lags a block behind its drum.
+        let drum_triggers = if let Some(studio) = &mut self.studio {
+            let hits = std::array::from_fn(|d| {
+                std::array::from_fn(|v| drum_counts[d][v].wrapping_sub(drum_before[d][v]))
+            });
+            studio.synth_gaters(&hits, advance, self.seq.globals.play != 0);
+            hits
+        } else {
+            [[0; 12]; 2]
+        };
         let bus = &mut self.bus;
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             self.devices.channels[c].process(bus, &ctx);
@@ -1151,16 +1162,7 @@ impl Frame {
             }
         }
         if let Some(studio) = &mut self.studio {
-            let advance = f64::from(self.seq.globals.tempo) * f64::from_bits(0x3ED3_7A72_81B2_2126)
-                / BLOCK as f64;
             let gates = std::array::from_fn(|i| studio.synth_gate(i, self.seq.pos, self.devices.channels[i].gate_open()));
-            let drum_triggers = std::array::from_fn(|d| {
-                std::array::from_fn(|voice| {
-                    self.devices.channels[d + 2]
-                        .drum_trigger_count(voice)
-                        .wrapping_sub(drum_before[d][voice])
-                })
-            });
             studio.modulation(crate::studio::Modulation {
                 gates,
                 drum_triggers,

@@ -20,21 +20,21 @@ mod sound_editor;
 pub const WIDTH: f32 = 1760.0;
 #[cfg(test)]
 pub const HEIGHT: f32 = 1300.0;
-const ACID: Color32 = Color32::from_rgb(190, 215, 126);
-const INK: Color32 = Color32::from_rgb(232, 234, 231);
-const DIM: Color32 = Color32::from_rgb(133, 138, 136);
-const FACE: Color32 = Color32::from_rgb(29, 31, 32);
-const BORDER: Color32 = Color32::from_rgb(54, 58, 57);
+const ACID: Color32 = Color32::from_rgb(199, 236, 119);
+const INK: Color32 = Color32::from_rgb(239, 242, 242);
+const DIM: Color32 = Color32::from_rgb(169, 178, 181);
+const FACE: Color32 = Color32::from_rgb(26, 29, 32);
+const BORDER: Color32 = Color32::from_rgb(65, 72, 76);
 // The identity strip follows the audible layer(s), independently of the editor in front.
 // Mute, solo, step accents and transport keep their existing status colors.
 const TB: [Color32; 2] = [ACID, Color32::from_rgb(78, 219, 193)];
 const SYN: [Color32; 2] = [
     Color32::from_rgb(112, 189, 252),
-    Color32::from_rgb(191, 159, 255),
+    Color32::from_rgb(185, 162, 255),
 ];
-const TR_808: Color32 = Color32::from_rgb(250, 177, 83);
-const TR_909: Color32 = Color32::from_rgb(255, 123, 101);
-pub(crate) const SAMPLER: Color32 = Color32::from_rgb(244, 145, 200);
+const TR_808: Color32 = Color32::from_rgb(255, 180, 71);
+const TR_909: Color32 = Color32::from_rgb(255, 115, 93);
+pub(crate) const SAMPLER: Color32 = Color32::from_rgb(241, 145, 201);
 
 impl App {
     fn machine_colors(&self, row: usize) -> (Color32, Option<Color32>) {
@@ -64,6 +64,20 @@ fn color_rail(ui: &Ui, mut rect: Rect, (primary, secondary): (Color32, Option<Co
         ui.painter().rect_filled(bottom, 1.0, color);
     }
     ui.painter().rect_filled(rect, 1.0, primary);
+}
+
+/// Audio strips use the instrument's colour. Shared processors use a cool
+/// blue-grey panel and blue lamps, distinct from the lime transport.
+pub(crate) const FX: Color32 = Color32::from_rgb(121, 215, 246);
+const CHASSIS: Color32 = Color32::from_rgb(12, 14, 17);
+
+fn instrument_panel(ui: &Ui, rect: Rect, accent: Color32) {
+    let p = ui.painter();
+    p.rect_filled(rect, 4., FACE);
+    p.rect_stroke(rect, 4., Stroke::new(1., accent.gamma_multiply(0.44)), egui::StrokeKind::Inside);
+    let mut edge = rect.shrink(1.);
+    edge.set_width(3.);
+    p.rect_filled(edge, 1., accent);
 }
 
 const ROWS: [(f32, f32); 4] = [
@@ -241,9 +255,9 @@ fn paint_button(
     let fill = if selected {
         accent
     } else if response.hovered() {
-        Color32::from_rgb(62, 67, 63)
+        Color32::from_rgb(76, 84, 89)
     } else {
-        Color32::from_rgb(40, 44, 43)
+        Color32::from_rgb(43, 48, 52)
     };
     ui.painter().rect_filled(rect, 3.0 * rack.scale, fill);
     ui.painter().rect_stroke(
@@ -269,7 +283,7 @@ fn paint_button(
             | "RIM"
             | "CLAP"
     );
-    let preferred = (if compact { 9.5 } else { 11.0 } * rack.scale).max(9.0);
+    let preferred = (if compact { 11.0 } else { 12.0 } * rack.scale).clamp(10.5, 16.0);
     let font = fitted_button_font(ui, rect, text, preferred, rack.scale);
     ui.painter().text(
         rect.center(),
@@ -285,7 +299,7 @@ fn fitted_button_font(ui: &Ui, rect: Rect, text: &str, preferred: f32, scale: f3
     let measured = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font.clone(), INK);
-    let available = (rect.size() - Vec2::new(8.0, 4.0) * scale).max(Vec2::splat(1.0));
+    let available = (rect.size() - Vec2::new(5.0, 3.0) * scale).max(Vec2::splat(1.0));
     let fit = (available.x / measured.size().x.max(1.0))
         .min(available.y / measured.size().y.max(1.0))
         .min(1.0);
@@ -324,7 +338,7 @@ fn paint_mix_knob(ui: &Ui, scale: f32, rect: Rect, position: f32) {
     let r = rect.width() * 0.43;
     let center = Pos2::new(rect.center().x, rect.top() + rect.width() * 0.5);
     ui.painter()
-        .circle_filled(center, r * 0.72, Color32::from_rgb(43, 47, 46));
+        .circle_filled(center, r * 0.72, Color32::from_rgb(49, 56, 61));
     ui.painter()
         .circle_stroke(center, r * 0.72, Stroke::new(scale, BORDER));
     let point = |a: f32, radius: f32| center + Vec2::new(a.sin(), -a.cos()) * radius;
@@ -337,13 +351,13 @@ fn paint_mix_knob(ui: &Ui, scale: f32, rect: Rect, position: f32) {
     };
     ui.painter().add(egui::Shape::line(
         arc(1.0),
-        Stroke::new(1.7 * scale, BORDER),
+        Stroke::new(2.0 * scale, Color32::from_gray(88)),
     ));
     // A polyline of identical points creates non-finite vertices in egui.
     if position > 0.0001 {
         ui.painter().add(egui::Shape::line(
             arc(position),
-            Stroke::new(1.7 * scale, ACID),
+            Stroke::new(2.15 * scale, ACID),
         ));
     }
     let angle = start + sweep * position;
@@ -369,16 +383,20 @@ pub(crate) fn mix_knob(
         let delta = ui.input(|i| -i.pointer.delta().y * if i.modifiers.shift { 1.0 } else { 5.0 });
         value = (value + delta.round() as i32).clamp(0, 1000);
     }
-    paint_mix_knob(ui, scale, rect, value as f32 / 1000.0);
+    let mut dial = rect;
     if !label.is_empty() {
+        let size = (10.8 * scale).clamp(8.5, 14.);
+        let width = rect.width().min((rect.height() - size - 1.).max(5.));
+        dial = Rect::from_center_size(rect.center_top() + egui::vec2(0.,width * 0.5), Vec2::splat(width));
         ui.painter().text(
-            Pos2::new(rect.center().x, rect.bottom() - 3.0 * scale),
-            Align2::CENTER_CENTER,
+            rect.center_bottom(),
+            Align2::CENTER_BOTTOM,
             label,
-            FontId::proportional(10.5 * scale),
-            DIM,
+            FontId::proportional(size),
+            INK,
         );
     }
+    paint_mix_knob(ui, scale, dial, value as f32 / 1000.0);
     if value != *position {
         *position = value;
         response.mark_changed();
@@ -425,10 +443,16 @@ pub(crate) fn mix_fader(
     } else {
         egui::pos2(rect.left() + rect.width() * fraction, rect.center().y)
     };
+    let hot = if vertical {
+        Rect::from_min_max(egui::pos2(rect.left(), handle.y), rect.max)
+    } else {
+        Rect::from_min_max(rect.min, egui::pos2(handle.x, rect.bottom()))
+    };
+    ui.painter().rect_filled(hot, 1., Color32::from_rgb(93, 110, 117));
     let size = if vertical {
         Vec2::new(22.0, 7.0)
     } else {
-        Vec2::new(7.0, 20.0)
+        Vec2::new(9.0, 20.0)
     } * scale;
     ui.painter()
         .rect_filled(Rect::from_center_size(handle, size), scale, INK);
@@ -536,17 +560,8 @@ pub(crate) fn mixer_button(
     text: &str,
     selected: bool,
 ) -> egui::Response {
-    button(
-        ui,
-        Rack {
-            origin: Pos2::ZERO,
-            scale,
-        },
-        rect,
-        id,
-        text,
-        selected,
-    )
+    accent_button(ui, Rack { origin: Pos2::ZERO, scale }, rect, id, text, selected,
+        if matches!(text, "DIST" | "PCF" | "REV" | "COMP" | "DLY") { FX } else { ACID })
     .midi_menu(ui, id)
 }
 
@@ -567,8 +582,11 @@ impl App {
     }
 
     fn full_instrument(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32, h: f32) {
-        rack.card(ui, rack.rect(14.0, y, 1030.0, h));
         let colors = self.machine_colors(row);
+        let card = rack.rect(14.0, y, 1030.0, h);
+        instrument_panel(ui, card, colors.0);
+        ui.painter().rect_filled(
+            rack.rect(15., y + 1., 1028., 33.), 2., colors.0.gamma_multiply(0.115));
         let width = if self.panel.focus == row { 4.0 } else { 1.5 };
         color_rail(ui, rack.rect(14.0, y + 10.0, width, h - 20.0), colors);
         if row < 2 {
@@ -1080,7 +1098,7 @@ impl App {
             };
             let rect = step_rect(step);
             let lit = if show_hits { !note.rest } else { selected };
-            let response = button(ui, rack, rect, (row, "tb-step", step), label, lit)
+            let response = accent_button(ui, rack, rect, (row, "tb-step", step), label, lit, TB[row])
                 .on_hover_text(format!(
                     "Step {:02}: {label}\nAccent: {} / Slide: {}\n\
                      Double-click for rest · Right-click to edit",
@@ -1320,7 +1338,8 @@ impl App {
             let value = self.drum_step(row, instrument, global_step);
             let rect = response.rect;
             let soft = row == 3 && instrument != 0 && matches!(value, 1 | 3);
-            let tint = if soft { Color32::from_rgb(146, 166, 115) } else { ACID };
+            let tint = if soft { Color32::from_rgb(192, 113, 108) }
+                else if row == 2 { TR_808 } else { TR_909 };
             paint_button(ui, rack, &response, &(global_step + 1).to_string(), value > 0, tint);
             if row == 3 && value >= 3 {
                 ui.painter().circle_filled(
@@ -1333,7 +1352,7 @@ impl App {
                 ui.painter().rect_stroke(
                     rect.expand(2.0 * rack.scale),
                     3.0 * rack.scale,
-                    Stroke::new(rack.scale, ACID),
+                    Stroke::new(2.0 * rack.scale, INK),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1549,7 +1568,7 @@ impl App {
             ui,
             rack,
             &format!("{mixer}.delay"),
-            "DELAY",
+            if row >= 2 { "KIT DLY" } else { "DELAY" },
             rack.rect(974.0, y + 33.0, 32.0, 47.0),
         );
         let meter = self.panel.studio_meters[row];
@@ -1562,13 +1581,14 @@ impl App {
             } else {
                 self.panel.insert_active(&id)
             };
-            if button(
+            if accent_button(
                 ui,
                 rack,
                 rack.rect(858.0 + i as f32 * 44.0, y + 89.0, 41.0, 21.0),
                 (row, "route", i),
                 name,
                 on,
+                FX,
             )
             .midi_menu(
                 ui,

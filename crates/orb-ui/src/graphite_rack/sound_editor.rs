@@ -5,7 +5,7 @@ use crate::midi::MidiMenu;
 use crate::user_bank::{Sound, UserBank};
 use egui::{Color32, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
 use orb_engine::studio::acid_presets::{
-    ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
+    ALLOY_START, ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
 };
 use orb_engine::studio::acid_synth::{LFO_DIVISIONS, Patch, Slot};
 use std::f32::consts::{PI, TAU};
@@ -274,6 +274,7 @@ fn matrix(ui: &mut Ui, row: usize, p: &mut Patch) {
     let destinations = match p.osc_mode {
         3 => ["FM index", "Feedback", "Cutoff", "Balance", "Pitch", "Drive"],
         4 => ["Fold", "Sync", "Cutoff", "Wet mix", "Pitch", "Drive"],
+        5 => ["Brightness", "Spread", "Cutoff", "Metal", "Pitch", "Drive"],
         _ => ["Wave A", "Wave B", "Cutoff", "Balance", "Pitch", "Drive"],
     };
     let active = p.routes.iter().filter(|route| route.source != 0 && route.amount != 0.0).count();
@@ -315,13 +316,33 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
     let mut selected = None;
     let preset_id = target(row, "preset");
     Frame::new().fill(PANEL).inner_margin(Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
+        // Keep the new sounds in sight even on narrow screens. Each column pairs
+        // two contrasting articulations of one material.
+        ui.label(RichText::new("ALLOY   /   ADDITIVE").monospace().strong().color(TEAL));
+        ui.columns(4, |columns| {
+            for (material, (column, title)) in columns.iter_mut()
+                .zip(["Plate", "Glass", "Motor", "Choir"]).enumerate()
+            {
+                column.strong(title);
+                for i in [ALLOY_START + material, ALLOY_START + material + 4] {
+                    let label = PRESETS[i].0.trim_start_matches("Alloy / ");
+                    let active = slot.user_preset.is_empty() && usize::from(slot.preset) == i;
+                    if column.selectable_label(active, label)
+                        .midi_menu(column, &preset_id).clicked()
+                    {
+                        selected = Some(i);
+                    }
+                }
+            }
+        });
+        ui.separator();
         ui.columns(5, |columns| {
             for (column, (start, end, title)) in columns.iter_mut().zip([
                 (0, EXPERIMENTAL_START, "Factory"),
                 (EXPERIMENTAL_START, INDUSTRIAL_START, "Experimental"),
                 (INDUSTRIAL_START, RAW_START, "Industrial"),
                 (RAW_START, ATMOS_START, "Raw"),
-                (ATMOS_START, PRESETS.len(), "Atmos"),
+                (ATMOS_START, ALLOY_START, "Atmos"),
             ]) {
                 column.strong(title);
                 egui::ScrollArea::vertical().id_salt(("preset-bank", row, start))
@@ -432,7 +453,8 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
     ui.columns(2, |cols| {
         module(&mut cols[0], "OSCILLATORS", TEAL, |ui| {
             oscillator_graph(ui, p, sounding);
-            modes(ui, "ENGINE", &target(row, "osc_mode"), &mut p.osc_mode, &["Blend", "Ring", "Phase mod", "FM4", "Sync Fold"]);
+            modes(ui, "ENGINE", &target(row, "osc_mode"), &mut p.osc_mode,
+                &["Blend", "Ring", "Phase mod", "FM4", "Sync Fold", "Alloy"]);
             match p.osc_mode {
                 3 => {
                     modes(ui, "FM ROUTING", &target(row, "fm_algorithm"), &mut p.fm_algorithm, &["Cascade", "Pairs", "Fan", "Branch"]);
@@ -456,6 +478,22 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
                         ("fold", "Fold", &mut p.fold), ("sync", "Sync", &mut p.sync),
                         ("mix", "Wet mix", &mut p.mix),
                     ], TEAL);
+                }
+                5 => {
+                    modes(ui, "MATERIAL", &target(row, "fm_algorithm"), &mut p.fm_algorithm,
+                        &["Plate", "Glass", "Motor", "Choir"]);
+                    dials(ui, row, &mut [
+                        ("wave_a", "Brightness", &mut p.wave_a),
+                        ("wave_b", "Spread", &mut p.wave_b),
+                        ("mix", "Metal", &mut p.mix), ("detune", "Drift", &mut p.detune),
+                    ], TEAL);
+                    let tip = match p.fm_algorithm {
+                        1 => "Six glass modes shimmer at different multiples of the LFO rate.",
+                        2 => "Two groups of partials pulse 3 against 4 per LFO cycle.",
+                        3 => "Brightness and Spread move the three vowel formants.",
+                        _ => "Spread stretches the partials. The LFO moves the bowing point.",
+                    };
+                    ui.label(RichText::new(tip).size(11.0).color(INK));
                 }
                 _ => {
                     dials(ui, row, &mut [
@@ -654,6 +692,28 @@ mod tests {
     }
 
     #[test]
+    fn alloy_material_selectors_keep_the_playing_phrase_and_midi_names() {
+        use crate::studio::midi::acid::target as midi;
+        let ctx = egui::Context::default();
+        let mut slot = Slot::default();
+        let original = slot.steps;
+        let labels = panel_frame(&ctx, &mut slot, vec![]).0;
+        click(&ctx, &mut slot, position(&labels, "Alloy"));
+        let (_, engine) = midi("acidsynth2.osc_mode").unwrap();
+        let (_, material) = midi("acidsynth2.fm_algorithm").unwrap();
+        assert_eq!(engine.display(&slot), "Alloy");
+        for title in ["Glass", "Motor", "Choir", "Plate"] {
+            let labels = panel_frame(&ctx, &mut slot, vec![]).0;
+            for name in ["Brightness", "Spread", "Metal", "Drift"] {
+                assert!(labels.iter().any(|(s, _)| s == name), "{name}");
+            }
+            click(&ctx, &mut slot, position(&labels, title));
+            assert_eq!(material.display(&slot), title);
+            assert_eq!(slot.steps, original);
+        }
+    }
+
+    #[test]
     fn primary_click_selects_factory_and_experimental_presets_in_edit_sound() {
         let ctx = egui::Context::default();
         let mut slot = Slot::default();
@@ -663,7 +723,9 @@ mod tests {
             (INDUSTRIAL_START, "PISTON"),
             (RAW_START, "Borehole"),
             (ATMOS_START, "Vault"),
-            (PRESETS.len() - 1, "Abyss"),
+            (ALLOY_START - 1, "Abyss"),
+            (ALLOY_START, "Monolith"),
+            (PRESETS.len() - 1, "Ash Choir"),
         ] {
             let labels = panel_frame(&ctx, &mut slot, vec![]).0;
             let current = PRESETS[usize::from(slot.preset)].0;

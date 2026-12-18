@@ -188,6 +188,7 @@ impl App {
         voice.tune = current.tune;
         voice.decay = current.decay;
         voice.delay_ms = current.delay_ms;
+        voice.delay_send = current.delay_send;
         Arc::make_mut(&mut self.studio.settings.kits[row - 2]).lanes[column] = voice;
         if row == 2 {
             self.panel.inst808 = column;
@@ -196,5 +197,30 @@ impl App {
         }
         self.studio.changed();
         self.doc.modified = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Panel;
+
+    #[test]
+    fn import_keeps_echo_edits_made_while_decoding() {
+        let mut app = App::new(Panel::new(), None);
+        let prior = app.studio.settings.kits[0].lanes[11].clone();
+        let lane = &mut Arc::make_mut(&mut app.studio.settings.kits[0]).lanes[11];
+        lane.delay_send = 105;
+        lane.delay_ms = 9;
+        let mut voice = Lane::default();
+        voice.import(
+            "New hat".into(),
+            Arc::new(Sample::from_audio(&[0, 60, -100, 0])),
+        );
+        app.tr_complete(2, 11, prior, voice);
+        let lane = &app.studio.settings.kits[0].lanes[11];
+        assert_eq!(lane.name, "New hat");
+        assert_eq!((lane.delay_send, lane.delay_ms), (105, 9));
+        assert_eq!(app.studio.settings.kits[0].lanes[1].delay_send, 0);
     }
 }

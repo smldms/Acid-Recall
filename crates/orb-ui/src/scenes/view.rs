@@ -6,8 +6,8 @@ use crate::{
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 const OVERVIEW: &str = "Pattern = one machine’s notes or hits. A scene stores all current patterns, sounds, levels, sends, FX, macros and mutes together. Transport and master level stay live.";
-const ACID: Color32 = Color32::from_rgb(193, 220, 128);
-const EDGE: Color32 = Color32::from_rgb(57, 62, 60);
+const ACID: Color32 = Color32::from_rgb(199, 236, 119);
+const EDGE: Color32 = Color32::from_rgb(64, 72, 74);
 const DIM: Color32 = Color32::from_rgb(175, 183, 178);
 const INK: Color32 = Color32::from_rgb(235, 240, 236);
 const WARN: Color32 = Color32::from_rgb(246, 175, 88);
@@ -39,7 +39,10 @@ impl Strip {
         let [x, y, w, h] = area;
         let r = self.r(x, y, w, h);
         let response = ui.interact(r, egui::Id::unique(("recall-unit", id)), Sense::click());
-        let background = if lit {
+        let target = id.starts_with("target.");
+        let background = if lit && target {
+            Color32::from_rgb(55, 70, 46)
+        } else if lit {
             ACID
         } else if response.hovered() {
             EDGE
@@ -50,7 +53,7 @@ impl Strip {
         ui.painter().rect_stroke(
             r,
             3.,
-            Stroke::new(1., if lit { ACID } else { EDGE }),
+            Stroke::new(1., if lit && target { Color32::from_rgb(106,132,80) } else if lit { ACID } else { EDGE }),
             egui::StrokeKind::Inside,
         );
         self.label(
@@ -58,8 +61,8 @@ impl Strip {
             x + w / 2.,
             y + h / 2.,
             title,
-            if lit { Color32::BLACK } else { INK },
-            11.5,
+            if lit && target { ACID } else if lit { Color32::BLACK } else { INK },
+            12.,
         );
         if id.starts_with("scene.") {
             response.midi_menu(ui, id)
@@ -83,9 +86,11 @@ impl Scenes {
     fn paint(&mut self, app: &mut App, ui: &mut Ui, s: Strip) {
         let rect = s.0;
         ui.painter()
-            .rect_filled(rect, 4., Color32::from_rgb(29, 31, 32));
+            .rect_filled(rect, 4., Color32::from_rgb(26, 30, 33));
         ui.painter()
             .rect_stroke(rect, 4., Stroke::new(1., EDGE), egui::StrokeKind::Inside);
+        let label = s.r(2., 2., 121., 80.);
+        ui.painter().rect_filled(label, 3., Color32::from_rgb(39, 49, 37));
         for x in [125., 470., 863., 1038.] {
             let at = s.r(x, 9., 0., 66.);
             ui.painter()

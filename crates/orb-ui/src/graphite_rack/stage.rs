@@ -137,6 +137,47 @@ fn frame(ui: &Ui, rect: Rect) {
     );
 }
 
+fn identity_mark(ui: &Ui, r: Rect, row: usize, synth: bool) {
+    let p = ui.painter();
+    let at = |x: f32, y: f32| r.min + vec2(x * r.width(), y * r.height());
+    let stroke = Stroke::new(1.55, CHASSIS);
+    if row < 2 {
+        let path = (0..=24)
+            .map(|i| {
+                let x = i as f32 / 24.;
+                at(
+                    x,
+                    if synth {
+                        0.5 - (x * std::f32::consts::TAU * 1.5).sin() * 0.44
+                    } else {
+                        0.95 - (x * 2.0).fract() * 0.93
+                    },
+                )
+            })
+            .collect();
+        p.add(egui::Shape::line(path, stroke));
+    } else if row < 4 {
+        for i in 0..6 {
+            let high = if row == 2 { i % 3 == 0 } else { i % 2 == 0 };
+            p.line_segment(
+                [
+                    at(i as f32 / 5., 0.91),
+                    at(i as f32 / 5., if high { 0.08 } else { 0.62 }),
+                ],
+                Stroke::new(2.4, CHASSIS),
+            );
+        }
+    } else {
+        for (i, h) in [0.20, 0.42, 0.92, 0.61, 0.45, 0.82, 0.38, 0.26, 0.14]
+            .into_iter()
+            .enumerate()
+        {
+            let x = i as f32 / 8.;
+            p.line_segment([at(x, 0.5 - h * 0.5), at(x, 0.5 + h * 0.5)], stroke);
+        }
+    }
+}
+
 fn led_strip(ui: &Ui, rect: Rect, reading: orb_engine::studio::meter::Reading) {
     if reading.hold > 0.0001 || reading.clip {
         ui.ctx().request_repaint_after(crate::app::METER_FRAME);
@@ -266,6 +307,7 @@ impl App {
             origin: pos2(rect.center().x - WIDTH * scale * 0.5, rect.top()),
             scale,
         };
+        ui.painter().rect_filled(rect, 0., CHASSIS);
         self.rack_transport(ui, rack);
         let margin = (rect.width() * 0.006).clamp(5.0, 12.0);
         let recall = Rect::from_min_size(
@@ -307,7 +349,7 @@ impl App {
     }
 
     fn studio_body(&mut self, ui: &mut Ui, body: Rect) {
-        let width = (body.width() * 0.173).clamp(240.0, 370.0);
+        let width = (body.width() * 0.197).clamp(240.0, 374.0);
         let split = body.right() - width;
         let machines = Rect::from_min_max(body.min, pos2(split - 7.0, body.bottom()));
         let rumble = Rect::from_min_size(
@@ -356,26 +398,29 @@ impl App {
         section(ui, "studio-rumble", rumble, |ui| {
             self.rumble_view(ui, rumble)
         });
-        section(ui, "studio-effects", fx, |ui| {
+        let mut master = fx;
+        master.min.y = master.bottom() - (fx.height() * 0.156).clamp(38., 98.);
+        let effects = Rect::from_min_max(fx.min, pos2(fx.right(), master.top() - 6.));
+        section(ui, "studio-effects", effects, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("rack-fx-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let (area, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), fx.height().max(1080.0)),
+                        vec2(ui.available_width(), effects.height().max(305.)),
                         Sense::hover(),
                     );
                     self.graphite_fx(ui, area);
                 });
         });
+        self.live_master(ui, master);
     }
 
     fn full_card(&mut self, ui: &mut Ui, row: usize, area: Rect, width: f32) {
         let rect = Rect::from_min_size(area.min, vec2(width - 3.0, area.height()));
         frame(ui, rect);
         let colors = self.machine_colors(row);
-        let mut rail = rect.shrink(2.0);
-        rail.set_width(2.0);
+        let rail = rect.shrink(1.0);
         color_rail(ui, rail, colors);
         let hit = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0));
         if ui
@@ -398,7 +443,7 @@ impl App {
             Align2::CENTER_CENTER,
             "−",
             FontId::proportional(19.0),
-            colors.0,
+            CHASSIS,
         );
         let name = Rect::from_min_max(rect.min + vec2(0.0, 35.0), rect.max);
         self.name_control(ui, row, name);
@@ -407,7 +452,7 @@ impl App {
             Align2::CENTER_CENTER,
             ["A", "B", "808", "909", "SMP"][row],
             FontId::proportional(11.0),
-            colors.0,
+            CHASSIS,
         );
         let card = Rect::from_min_max(area.min + vec2(width, 0.0), area.max);
         if row == 4 {
@@ -540,11 +585,14 @@ impl App {
                 self.studio.names[self.studio.selected.min(7)].clone(),
             )
         } else {
-            (
-                MACHINES[row].into(),
-                format!("{} · {} steps", super::iron::short_name(
-                    &self.drum_labels(row, self.drum_column(row)).0, 10), self.drum_length(row)),
-            )
+            let (sound, native) = self.drum_labels(row, self.drum_column(row));
+            let steps = self.drum_length(row);
+            let name = if sound == native || self.stage.performance {
+                format!("{native}  /  {steps} steps")
+            } else {
+                format!("{native}  /  {sound}")
+            };
+            (MACHINES[row].into(), name)
         }
     }
 
@@ -641,8 +689,8 @@ impl App {
     }
 
     fn band(&mut self, ui: &mut Ui, row: usize, area: Rect, expanded: bool) {
-        frame(ui, area);
-        let mut band = area.shrink2(vec2(3.0, 2.0));
+        instrument_panel(ui, area, self.machine_colors(row).0);
+        let mut band = area.shrink2(vec2(6.0, 3.0));
         if expanded {
             band.set_height((area.height() * 0.5 - 2.0).max(32.0));
         }
@@ -663,6 +711,10 @@ impl App {
             origin: band.min,
             scale,
         };
+        let colors = self.machine_colors(row);
+        let accent = colors.0;
+        ui.painter()
+            .rect_filled(band, 2., accent.gamma_multiply(0.11));
         let cy = band.center().y;
         let x = band.left();
         let ctl = (32.0 * scale).max(32.0).min(band.height());
@@ -710,49 +762,82 @@ impl App {
                 self.stage.cycle(row);
             }
         }
-        let colors = self.machine_colors(row);
-        let accent = colors.0;
         let plaque = Rect::from_min_max(
             pos2(x + ctl + 3.0, band.top()),
-            pos2(x + w * 0.20 - 3.0, band.bottom()),
+            pos2(x + w * 0.209 - 4.0, band.bottom()),
         );
-        let tint = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22);
-        ui.painter().rect_filled(plaque, 3.0, tint);
-        let mut rail = plaque;
-        rail.set_width(5.0 * scale);
-        color_rail(ui, rail, colors);
-        let mut name = plaque;
-        name.min.x = rail.right() + 6.0 * scale;
+        let mut name = plaque.shrink2(vec2((5.5 * scale).min(8.), 0.));
         self.name_control(ui, row, plaque);
-        let (title, sub) = self.strip_labels(row);
-        let text = ui.painter().with_clip_rect(name);
+        let (title, mut sub) = self.strip_labels(row);
+        if row < 2 && self.studio.settings.synth_slots[row].enabled {
+            let chord = acid_synth::chord_label(
+                &self.studio.settings.synth_slots[row],
+                &self.panel.synth_notes[row],
+            );
+            if !chord.is_empty() {
+                sub = chord;
+            }
+        }
+        let text = ui.painter().with_clip_rect(plaque);
+        text.rect_filled(plaque, 2., accent);
+        if let Some(other) = colors.1 {
+            let mut right = plaque;
+            right.min.x = plaque.right() - 7.;
+            text.rect_filled(right, 1., other);
+            name.max.x -= 6.;
+        }
+        let show_sub = name.height() >= 25.;
+        if name.width() > 117. {
+            // Each silhouette remains recognisable on a monochrome or dim monitor.
+            let glyph = Rect::from_center_size(name.right_center() - vec2(12., 0.), vec2(22., 14.));
+            identity_mark(
+                ui,
+                glyph,
+                row,
+                row < 2 && self.studio.settings.synth_slots[row].enabled,
+            );
+            name.max.x = glyph.left() - 3.;
+        }
         let font = fitted_button_font(
             ui,
             name,
             &title,
-            (13.0 * scale).min(name.height() * 0.44),
-            scale,
+            (14.5 * scale).clamp(12.0, 18.0).min(name.height() * 0.49),
+            0.45,
         );
-        let offset = (7.5 * scale).min(name.height() * 0.24);
+        let offset = if show_sub {
+            (8.5 * scale).min(name.height() * 0.22)
+        } else {
+            0.0
+        };
         text.text(
-            name.left_center() - vec2(0.0, offset),
+            name.left_center() - vec2(0., offset),
             Align2::LEFT_CENTER,
             &title,
             font,
-            accent,
+            CHASSIS,
         );
-        text.text(
-            name.left_center() + vec2(0.0, offset),
-            Align2::LEFT_CENTER,
-            sub,
-            FontId::proportional((9.5 * scale).min(name.height() * 0.35)),
-            Color32::from_rgb(181, 185, 183),
-        );
-
-        let dx = (w * 0.304) / 9.0;
+        if show_sub {
+            let sub = super::iron::short_name(&sub, (name.width() / 5.4).max(9.) as usize);
+            let font = fitted_button_font(
+                ui,
+                name,
+                &sub,
+                (11.0 * scale).clamp(10., 14.).min(name.height() * 0.385),
+                0.25,
+            );
+            text.text(
+                name.left_center() + vec2(0., offset * 1.03),
+                Align2::LEFT_CENTER,
+                sub,
+                font,
+                Color32::from_rgb(33, 37, 42),
+            );
+        }
+        let dx = (w * 0.295) / 9.0;
         let key = |i: usize| {
             Rect::from_center_size(
-                pos2(x + w * 0.2 + dx * (i as f32 + 0.5), cy),
+                pos2(x + w * 0.209 + dx * (i as f32 + 0.5), cy),
                 vec2(dx - 2.0, (dx + 2.0).min(band.height())),
             )
         };
@@ -798,7 +883,12 @@ impl App {
         // On shorter screens FIT drops the quick row. Keep SOUND directly accessible.
         if self.stage.fitted() && !expanded && matches!(row, 2 | 3) {
             let h = band.height().min(28.0 * scale);
-            self.sound_button(ui, rack, row, Rect::from_center_size(activity.center(), vec2(activity.width(), h)));
+            self.sound_button(
+                ui,
+                rack,
+                row,
+                Rect::from_center_size(activity.center(), vec2(activity.width(), h)),
+            );
         } else {
             self.activity(ui, row, activity);
         }
@@ -812,13 +902,14 @@ impl App {
             || self.channel_on(row),
             |saved| saved[row] || self.stage.solo_mask[row],
         );
-        if button(
+        if accent_button(
             ui,
             rack,
             square(mute_x),
             ("band-mute", row),
             if enabled { "M" } else { "MUTE" },
             !enabled,
+            TR_909,
         )
         .midi_menu(ui, &power_id)
         .on_hover_text("Mute")
@@ -1146,7 +1237,7 @@ impl App {
                 FontId::proportional(11.0 * scale),
                 ACID,
             );
-            if meter.width() >= 180.0 * scale {
+            if meter.width() >= 156.0 * scale {
                 let reduction = self.limiter_reduction_db();
                 let (text, color) = if self.master_limiter_enabled() {
                     let color = if reduction > 0.05 {

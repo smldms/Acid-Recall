@@ -361,7 +361,7 @@ fn effect_send(id: &str) -> bool {
             | "studio.send4"
             | "sampler.delay"
             | "sampler.send"
-    )
+    ) || matches!(crate::studio::midi::tr_target(id), Some((_, _, "delay_send")))
 }
 
 pub fn label(id: &str) -> String {
@@ -496,6 +496,11 @@ impl Router {
                 let pickup = config.pickup && !(effect_send(id) && matches!(calibrated, 0 | 127));
                 if !state.accepts(value, current.min(range.max.min(127)), pickup) {
                     return;
+                }
+                if (value > current || (calibrated == 127 && value > 0))
+                    && matches!(crate::studio::midi::tr_target(id), Some((_, _, "delay_send")))
+                {
+                    crate::studio::midi::engage_tr_delay(panel);
                 }
                 let p = behavior::knob_from_engine(i32::from(value));
                 match k {

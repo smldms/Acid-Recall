@@ -137,6 +137,107 @@ fn label(ui: &Ui, r: Rect, name: &str, size: f32, color: Color32) {
         color,
     );
 }
+// Distinguish the pad groups by both shape and hue. Keep amber and lime for
+// quantised / sounding actions and retain the independent SILENCE lock.
+fn motif(ui: &Ui, k: usize, r: Rect, color: Color32) {
+    let p = ui.painter();
+    let w = (r.width() * 0.43).clamp(23., 59.);
+    let h = (r.height() * 0.23).clamp(8., 25.);
+    let point = |x: f32, y: f32| r.center() + vec2((x - 0.5) * w, (y - 0.5) * h);
+    let path = |v: &[(f32, f32)]| {
+        p.add(egui::Shape::line(
+            v.iter().map(|&(x, y)| point(x, y)).collect(),
+            Stroke::new(1.7, color),
+        ));
+    };
+    match k {
+        0..=3 | 7 | 12 => {
+            let count = [2, 4, 8, 16, 0, 0, 0, 8, 0, 0, 0, 0, 5][k];
+            for i in 0..count {
+                let x = (i as f32 + 0.5) / count as f32;
+                let top = if k == 7 && ![0, 3, 6].contains(&i) {
+                    0.72
+                } else if k == 12 {
+                    i as f32 * 0.17
+                } else {
+                    0.1
+                };
+                p.line_segment(
+                    [point(x, top), point(x, 1.)],
+                    Stroke::new((w / count as f32 * 0.52).clamp(1.0, 6.), color),
+                );
+            }
+        }
+        4 => {
+            for x in [0.41, 0.87] {
+                path(&[(x, 0.), (x - 0.35, 0.5), (x, 1.), (x, 0.)]);
+            }
+        }
+        5 => path(&[
+            (0., 0.1),
+            (0.28, 0.1),
+            (0.43, 0.16),
+            (0.54, 0.31),
+            (0.62, 0.57),
+            (0.72, 0.93),
+            (1., 0.93),
+        ]),
+        6 => {
+            for x in [0.38, 0.62] {
+                p.line_segment([point(x, 0.), point(x, 1.)], Stroke::new(4., color));
+            }
+        }
+        8 => path(&[
+            (0., 1.),
+            (0.25, 1.),
+            (0.47, 0.11),
+            (0.55, 0.),
+            (0.65, 0.24),
+            (1., 0.24),
+        ]),
+        9 => path(&[
+            (0., 0.24),
+            (0.35, 0.24),
+            (0.45, 0.),
+            (0.53, 0.11),
+            (0.75, 1.),
+            (1., 1.),
+        ]),
+        10 | 11 => {
+            for i in 0..if k == 10 { 4 } else { 18 } {
+                let x = if k == 10 {
+                    i as f32 / 3.
+                } else {
+                    i as f32 / 17.
+                };
+                let t = (1. - x * 0.82) * if k == 10 || i % 3 == 0 { 0.5 } else { 0.24 };
+                p.line_segment(
+                    [point(x, 0.5 - t), point(x, 0.5 + t)],
+                    Stroke::new(if k == 10 { 3. } else { 1.35 }, color),
+                );
+            }
+        }
+        13 => path(&[
+            (0., 0.85),
+            (0.16, 0.),
+            (0.24, 1.),
+            (0.45, 0.13),
+            (0.55, 0.74),
+            (0.68, 0.04),
+            (0.81, 0.93),
+            (1., 0.42),
+        ]),
+        _ => path(&[
+            (0., 0.5),
+            (0.12, 0.),
+            (0.38, 0.),
+            (0.62, 1.),
+            (0.88, 1.),
+            (1., 0.5),
+        ]),
+    }
+}
+
 fn header_button(ui: &Ui, r: Rect, name: &str, selected: bool) -> egui::Response {
     let resp = ui.interact(r, ui.scope_id().with(("pads-header", name)), Sense::click());
     ui.painter()
@@ -256,7 +357,14 @@ impl App {
 
     pub(crate) fn pads_view(&mut self, ui: &mut Ui, rect: Rect) {
         self.pads.visible = true;
-        ui.painter().rect_filled(rect, 4.0, DARK);
+        ui.painter()
+            .rect_filled(rect, 4.0, Color32::from_rgb(21, 27, 34));
+        ui.painter().rect_stroke(
+            rect,
+            4.,
+            Stroke::new(1., Color32::from_rgb(56, 76, 94)),
+            egui::StrokeKind::Inside,
+        );
         let inside = rect.shrink(6.0);
         let gap = if inside.width() > 360.0 { 7.0 } else { 4.0 };
         let hh = (inside.height() * 0.10).clamp(20.0, 32.0);
@@ -266,7 +374,7 @@ impl App {
             Align2::LEFT_CENTER,
             "FX PADS",
             FontId::proportional((inside.width() / 22.0).clamp(10.0, 18.0)),
-            GREEN,
+            crate::graphite_rack::FX,
         );
         let bw = (inside.width() * 0.177).min(86.0);
         let hb = |i: f32| {
@@ -433,12 +541,27 @@ impl App {
             };
             let queued = self.pads.pending & (1 << k) != 0;
             let held = k == 15 && self.pads.armed.is_some();
+            let group = [
+                crate::graphite_rack::FX,
+                Color32::from_rgb(177, 160, 250),
+                Color32::from_rgb(90, 213, 183),
+                Color32::from_rgb(255, 132, 100),
+            ][k / 4];
             let bg = if queued {
                 AMBER
             } else if on {
                 if k == 15 { AMBER } else { GREEN }
             } else {
-                Color32::from_rgb(38, 40, 40)
+                if k == 15 {
+                    Color32::from_rgb(37, 32, 28)
+                } else {
+                    [
+                        Color32::from_rgb(34, 53, 66),
+                        Color32::from_rgb(46, 42, 66),
+                        Color32::from_rgb(30, 53, 51),
+                        Color32::from_rgb(63, 40, 38),
+                    ][k / 4]
+                }
             };
             let fg = if on || queued { DARK } else { WHITE };
             ui.painter().rect_filled(r, 5.0, bg);
@@ -447,12 +570,24 @@ impl App {
                 5.0,
                 Stroke::new(
                     if k == 15 { 1.8 } else { 1.0 },
-                    if k == 15 { AMBER } else { BORDER },
+                    if k == 15 {
+                        AMBER
+                    } else {
+                        group.gamma_multiply(0.52)
+                    },
                 ),
                 egui::StrokeKind::Inside,
             );
-            let size = (w / 6.7).clamp(8.0, 16.0);
-            let text_rect = if k == 15 {
+            let size = (w / 7.3).clamp(8.0, 16.0);
+            let text_rect = if k != 15 && !queued && h >= 38. {
+                motif(
+                    ui,
+                    k,
+                    r.translate(vec2(0., -h * 0.15)),
+                    if on { DARK } else { group },
+                );
+                r.translate(vec2(0., h * 0.205))
+            } else if k == 15 {
                 r.translate(vec2(0.0, (h * 0.17).min(13.0)))
             } else {
                 r

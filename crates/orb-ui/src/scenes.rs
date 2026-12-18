@@ -723,8 +723,11 @@ mod tests {
         let live = scene();
         let mut next = live.clone();
         for kit in &mut next.settings.kits {
-            let lane = &mut std::sync::Arc::make_mut(kit).lanes[8];
+            let kit = std::sync::Arc::make_mut(kit);
+            kit.impact = 110;
+            let lane = &mut kit.lanes[8];
             lane.delay_ms = 24;
+            lane.delay_send = 94;
             lane.tune = -12;
             lane.decay = 81;
             lane.source = 4;
@@ -736,11 +739,20 @@ mod tests {
         assert_eq!(full.settings.kits[0], live.settings.kits[0]);
         let lane = &full.settings.kits[1].lanes[8];
         assert_eq!((lane.delay_ms, lane.tune, lane.source), (0, -12, 4));
+        assert_eq!(lane.delay_send, 94);
+        assert_eq!(full.settings.kits[1].impact, 110);
+        bank.protected.insert("studio.tr909.8.delay_send".into(), RECALL);
+        bank.protected.insert("studio.tr909.1.impact".into(), RECALL);
+        let full = bank.mask(&live, &next, Mode::Full, RECALL);
+        assert_eq!(full.settings.kits[1].lanes[8].delay_send, 0);
+        assert_eq!(full.settings.kits[1].impact, 0);
         let pattern = bank.mask(&live, &next, Mode::Pattern, RECALL);
         assert_eq!(pattern.settings.kits, live.settings.kits);
         let half = music::morph(&live, &next, 500);
         let lane = &half.settings.kits[1].lanes[8];
         assert_eq!((lane.delay_ms, lane.tune, lane.decay), (12, -6, 104));
+        assert_eq!(lane.delay_send, 47);
+        assert_eq!(half.settings.kits[1].impact, 55);
     }
 
     #[test]

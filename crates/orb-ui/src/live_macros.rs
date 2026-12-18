@@ -471,7 +471,9 @@ impl App {
                     col * ((i % 4) as f32 + 0.5),
                     header + row * ((i / 4) as f32 + 0.5),
                 );
-            let diameter = (row - 34. * scale).min(col * 0.68).max(16.);
+            let diameter = (row - 45. * scale).min(col * 0.66).max(16.);
+            let accent = [LIME, crate::graphite_rack::FX, Color32::from_rgb(183,160,246),
+                Color32::from_rgb(250,142,107)][i % 4];
             let hit = Rect::from_center_size(center, egui::vec2(col * 0.94, row * 0.97));
             let response = ui
                 .interact(
@@ -500,19 +502,22 @@ impl App {
                 format!("{hint}  {:.0}%", value * 100.)
             };
             let font = (col / (0.7 * name.chars().count().max(1) as f32)).min(14. * scale);
+            let face = Rect::from_center_size(center,egui::vec2(col-6.,row-6.));
+            paint.rect_filled(face, 4., Color32::from_rgb(22,25,29));
+            paint.rect_stroke(face, 4., Stroke::new(1., Color32::from_rgb(53,61,65)), egui::StrokeKind::Inside);
             text(
                 ui,
-                center - egui::vec2(0., row * 0.5 - 11. * scale),
+                center - egui::vec2(0., row * 0.5 - 15. * scale),
                 &name,
                 font,
-                WHITE,
+                accent,
             );
             text(
                 ui,
-                center + egui::vec2(0., row * 0.5 - 10. * scale),
+                center + egui::vec2(0., row * 0.5 - 14. * scale),
                 &label,
                 12. * scale,
-                LIME,
+                WHITE,
             );
             let radius = diameter * 0.44;
             let point = |f: f32, r: f32| {
@@ -526,7 +531,7 @@ impl App {
                 if response.hovered() {
                     Color32::from_gray(49)
                 } else {
-                    Color32::from_gray(35)
+                    Color32::from_rgb(39,44,49)
                 },
             );
             for k in 0..=20 {
@@ -536,7 +541,7 @@ impl App {
                     Stroke::new(0.8, Color32::GRAY),
                 );
             }
-            for (end, color) in [(1., EDGE), (value, LIME)] {
+            for (end, color) in [(1., EDGE), (value, accent)] {
                 // A zero-length path has no normal for antialiasing.
                 if end <= 0.0001 {
                     continue;
@@ -550,7 +555,7 @@ impl App {
             }
             p.line_segment(
                 [point(value, radius * 0.48), point(value, radius * 0.84)],
-                Stroke::new(2. * scale, WHITE),
+                Stroke::new(2.5 * scale, accent),
             );
             response.on_hover_ui(|ui| {
                 ui.strong(&name);

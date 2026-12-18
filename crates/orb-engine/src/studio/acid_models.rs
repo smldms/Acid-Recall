@@ -1,9 +1,12 @@
-//! Alternative oscillators, evaluated at twice the engine sample rate.
+//! Oversampled FM and Sync Fold oscillators, and band-limited additive synthesis.
+#[path = "acid_alloy.rs"]
+mod alloy;
 use super::{Bank, Patch};
 
 #[derive(Clone, Copy)]
 pub(super) struct Controls {
     mode: u8,
+    alloy: alloy::Controls,
     algorithm: u8,
     ratios: [f32; 3],
     index: f32,
@@ -14,13 +17,16 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub fn new(p: &Patch, color: f32, offsets: [f32; 2], mix: f32) -> Self {
+    pub fn new(
+        p: &Patch, color: f32, offsets: [f32; 2], mix: f32, phase: f32, motion: f32,
+    ) -> Self {
         let index = (p.fm_index + color * 0.45 + offsets[0]).clamp(0.0, 1.0);
         let feedback = (p.fm_feedback + offsets[1]).clamp(0.0, 1.0);
         let fold = (p.fold + color * 0.45 + offsets[0]).clamp(0.0, 1.0);
         let sync = (p.sync + offsets[1]).clamp(0.0, 1.0);
         Self {
             mode: p.osc_mode,
+            alloy: alloy::Controls::new(p, color, offsets, mix, phase, motion),
             algorithm: p.fm_algorithm,
             ratios: p.fm_ratios,
             index: 1.25 * index * index,
@@ -37,6 +43,7 @@ impl Controls {
 pub(super) struct Rates {
     increments: [f32; 4],
     gains: [f32; 4],
+    spectrum: alloy::Spectrum,
 }
 
 impl Controls {
@@ -45,15 +52,17 @@ impl Controls {
         let increments = match self.mode {
             3 => [delta, delta * self.ratios[0], delta * self.ratios[1], delta * self.ratios[2]],
             4 => [delta, delta * self.sync_ratio, 0.0, 0.0],
+            5 => return Rates { spectrum: self.alloy.spectrum(increment), ..Rates::default() },
             _ => return Rates::default(),
         };
-        Rates { increments, gains: increments.map(rate_gain) }
+        Rates { increments, gains: increments.map(rate_gain), ..Rates::default() }
     }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
     phase: [f32; 4],
+    alloy: alloy::Voice,
     feedback: f32,
     slave: f32,
     previous: [f32; 5],
@@ -131,8 +140,9 @@ impl State {
     }
 
     pub fn sample(&mut self, bank: &Bank, c: &Controls, rates: &Rates) -> f32 {
+        if c.mode == 5 { return self.alloy.sample(bank, &rates.spectrum); }
         let (even, odd) = if c.mode == 3 {
-            let Rates { increments, gains } = *rates;
+            let Rates { increments, gains, .. } = *rates;
             let even = self.fm(bank, c, increments, gains);
             (even, self.fm(bank, c, increments, gains))
         } else {

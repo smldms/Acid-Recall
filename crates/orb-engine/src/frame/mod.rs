@@ -265,6 +265,10 @@ pub trait ChannelDevice: SongDevice {
     fn set_studio_tick(&mut self, _previous: Option<i32>) {}
     /// Custom TR voices. Swap before the old settings enter the player garbage queue.
     fn set_voice_kit(&mut self, _kit: Option<&Arc<crate::studio::kit::Kit>>) {}
+    /// Per-voice TR taps from the most recent block, before the shared strip inserts.
+    fn drum_delay_stem(&self) -> Option<&Block> {
+        None
+    }
     /// Separate Studio timbres from the song's original parameter block.
     fn set_studio_kit(&mut self, _iron: bool, _decay: u8) {}
     /// Optional Studio tail bank. Keep another owner alive while replacing this on the callback.
@@ -1107,6 +1111,19 @@ impl Frame {
             for (s, &b) in self.state.send.iter_mut().zip(bus.iter()) {
                 *s = st(b as f64 * sg + *s as f64);
             }
+            // The louder pan target is T[level] + GUARD. Subtract the ordinary machine
+            // send (including its guard) to get only the unused part of the fader gain.
+            // Thus both knobs at maximum still feed one full send into the native delay.
+            if c >= 2 && audible[c - 2] && !self.vintage
+                && let Some(studio) = &self.studio
+                && let Some(tap) = self.devices.channels[c].drum_delay_stem()
+            {
+                let room = (ch.target_l.max(ch.target_r) - ch.send).max(0.0);
+                let gain = f64::from(room) * studio.drum_trim(c - 2);
+                for (s, &voice) in self.state.send.iter_mut().zip(tap) {
+                    *s = st(f64::from(voice) * gain + f64::from(*s));
+                }
+            }
             // 0x100136B7: smoothing, n = old*0.93 + target*0.07 stored as f32; the ramp steps
             // from the stored old value by (n_unrounded - old)/32 every two samples
             let old_l = ch.gain_l as f64;
@@ -1160,7 +1177,7 @@ impl Frame {
                 self.vintage,
             );
         }
-        // 0x10013844: the native delay receives legacy channels and the optional sampler bus.
+        // 0x10013844: the native delay receives channels, per-voice TR taps and sampler sends.
         ctx.stack_word = None;
         self.devices.delay.process(&mut self.state.send, l, r, &ctx);
         self.stack_word = self.devices.delay.stack_word(self.out_end, self.stack_word);

@@ -19,6 +19,7 @@ const CYCLES_MAGIC: &[u8; 8] = b"ORB338S9";
 // substitute classic drums and the old saturation when opening an IRON set.
 const IRON_MAGIC: &[u8; 8] = b"ORB338SA";
 const KIT_MAGIC: &[u8; 8] = b"ORB338SB";
+const ALLOY_MAGIC: &[u8; 8] = b"ORB338SC";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
@@ -58,6 +59,29 @@ pub struct Metadata {
     pub settings: Settings,
     #[serde(default, skip_serializing_if = "super::midi::acid::MainPanel::is_default")]
     pub main_panel: super::midi::acid::MainPanel,
+}
+
+impl Metadata {
+    /// Earlier readers would silently drop a send, bypass impact or replace an
+    /// Alloy oscillator. Check dormant scenes and the active set alike.
+    fn needs_alloy(&self) -> Result<bool, String> {
+        use orb_engine::studio::acid_presets::ALLOY_START;
+        let mut needed = false;
+        for settings in std::iter::once(&self.settings)
+            .chain(self.scenes.snapshots().map(|s| &s.settings))
+        {
+            needed |= settings.synth_slots.iter().any(|slot| {
+                slot.patch.osc_mode >= 5 || usize::from(slot.preset) >= ALLOY_START
+            });
+            for kit in &settings.kits {
+                if kit.impact > 127 {
+                    return Err("Invalid TR kick impact".into());
+                }
+                needed |= kit.impact > 0 || kit.lanes.iter().any(|lane| lane.delay_send > 0);
+            }
+        }
+        Ok(needed)
+    }
 }
 
 #[derive(Clone)]
@@ -161,7 +185,27 @@ impl Project {
         let iron = uses_iron(&self.metadata.settings)
             || self.metadata.scenes.snapshots().any(|s| uses_iron(&s.settings));
         let custom = tr_audio::has_kits(&self.metadata);
-        let version = if custom { KIT_MAGIC } else if iron { IRON_MAGIC } else if cycles { CYCLES_MAGIC } else if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
+        let version = if self.metadata.needs_alloy()? {
+            ALLOY_MAGIC
+        } else if custom {
+            KIT_MAGIC
+        } else if iron {
+            IRON_MAGIC
+        } else if cycles {
+            CYCLES_MAGIC
+        } else if performance {
+            PERFORMANCE_MAGIC
+        } else if modular_rack {
+            MODULAR_RACK_MAGIC
+        } else if uses_bar_grid {
+            BAR_RATE_MAGIC
+        } else if needs_hybrid {
+            HYBRID_SYNTH_MAGIC
+        } else if has_synth_data {
+            EXTENDED_SYNTH_MAGIC
+        } else {
+            MAGIC
+        };
         let mut out = version.to_vec();
         let metadata = toml::to_string(&self.metadata).map_err(|e| e.to_string())?;
         if metadata.len() > MAX_METADATA_BYTES {
@@ -192,18 +236,24 @@ impl Project {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC, KIT_MAGIC]
-            .iter().any(|magic| bytes.starts_with(&magic[..]))
-        {
-            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SB)".into());
+        let versions = [
+            MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC,
+            MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC, KIT_MAGIC, ALLOY_MAGIC,
+        ];
+        if bytes.len() > MAX_BYTES || !versions.iter().any(|v| bytes.starts_with(&v[..])) {
+            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SC)".into());
         }
-        let custom = bytes.starts_with(KIT_MAGIC);
+        let alloy = bytes.starts_with(ALLOY_MAGIC);
+        let custom = bytes.starts_with(KIT_MAGIC) || alloy;
         let legacy_bar_grid = !custom && !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC) && !bytes.starts_with(IRON_MAGIC);
         let mut bytes = &bytes[8..];
         let mut metadata: Metadata = toml::from_str(
             std::str::from_utf8(take(&mut bytes, MAX_METADATA_BYTES)?).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
+        if metadata.needs_alloy()? && !alloy {
+            return Err("TR sends, kick impact and Alloy sounds require a Studio SC project".into());
+        }
         metadata.main_panel.sanitize();
         metadata.live_patterns.validate()?;
         for scene in metadata.scenes.snapshots(){ scene.validate()?; }
@@ -267,7 +317,7 @@ impl Project {
         if custom {
             tr_audio::restore(&mut metadata, &mut bytes, bank_frames * 8)?;
         } else if tr_audio::has_kits(&metadata) {
-            return Err("TR voices require a Studio SB project".into());
+            return Err("TR voices require Studio SB or newer".into());
         }
         if !bytes.is_empty() {
             return Err("Unexpected trailing Studio project data".into());
@@ -302,6 +352,42 @@ fn validate_bank(lengths: impl IntoIterator<Item = usize>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alloy_header_preserves_tr_sends_kick_impact_and_scene_only_oscillators() {
+        let mut p = Project::decode(include_bytes!(
+            "../../../../assets/demos/Foundry-FORGE-137.recall"
+        ))
+        .unwrap();
+        assert!(p.encode().unwrap().starts_with(KIT_MAGIC));
+        let send = &mut Arc::make_mut(&mut p.metadata.settings.kits[1]).lanes[8];
+        send.delay_send = 74;
+        let mut bytes = p.encode().unwrap();
+        assert!(bytes.starts_with(ALLOY_MAGIC));
+        let reopened = Project::decode(&bytes).unwrap();
+        assert_eq!(reopened.metadata.settings, p.metadata.settings);
+        assert_eq!(reopened.metadata.scenes, p.metadata.scenes);
+        bytes[..8].copy_from_slice(KIT_MAGIC);
+        assert!(Project::decode(&bytes).is_err());
+        Arc::make_mut(&mut p.metadata.settings.kits[1]).lanes[8].delay_send = 0;
+        Arc::make_mut(&mut p.metadata.settings.kits[0]).impact = 101;
+        let bytes = p.encode().unwrap();
+        assert!(bytes.starts_with(ALLOY_MAGIC));
+        assert_eq!(Project::decode(&bytes).unwrap().metadata.settings.kits[0].impact, 101);
+        Arc::make_mut(&mut p.metadata.settings.kits[0]).impact = 128;
+        assert!(p.encode().is_err());
+
+        // Older projects with no kits still need SC for a single dormant Alloy sound.
+        let mut p = Project::decode(include_bytes!(
+            "../../../../assets/demos/Foundry-Live-137.recall"
+        ))
+        .unwrap();
+        let slot = &mut p.metadata.scenes.snapshots_mut().next().unwrap().settings.synth_slots[0];
+        slot.select_factory_preset(orb_engine::studio::acid_presets::ALLOY_START);
+        let bytes = p.encode().unwrap();
+        assert!(bytes.starts_with(ALLOY_MAGIC));
+        assert_eq!(Project::decode(&bytes).unwrap().metadata.scenes, p.metadata.scenes);
+    }
 
     #[test]
     fn foundry_stores_a_break_and_a_drop_on_the_same_patterns() {

@@ -241,6 +241,28 @@ impl App {
         });
     }
 
+    /// Only for a blank Studio set. Set the instrument controls themselves,
+    /// leaving the two strip faders, AC, master, and imported files untouched.
+    pub(crate) fn studio_kick_defaults(&mut self) {
+        let map = crate::link::controls();
+        for (id, value) in [
+            ("tr808.bd_level", 117),
+            ("tr808.bd_tone", 115),
+            ("tr808.bd_decay", 80),
+            ("tr909.bd_level", 109),
+            ("tr909.bd_tune", 51),
+            ("tr909.bd_attack", 113),
+            ("tr909.bd_decay", 80),
+        ] {
+            let (device, ctrl) = map[id];
+            self.panel.adopt(id, i32::from(value));
+            self.studio_command(Command::DeviceParam { device, ctrl, value });
+        }
+        for kit in &mut self.studio.settings.kits {
+            Arc::make_mut(kit).impact = 88;
+        }
+    }
+
     pub(crate) fn reset_studio(&mut self) {
         self.cancel_scene();
         self.scenes.reset(Default::default());

@@ -98,13 +98,19 @@ fn studio_drum_bank_replacement_and_clear_do_not_allocate_or_free_in_callback() 
     assert_eq!(render(&mut audio, &mut buf, 1), 0);
     player.collect_garbage();
     let mut settings = Box::<orb_engine::studio::Settings>::default();
-    for bank in &mut settings.drum_patterns {
+    for (bank, kit) in settings.drum_patterns.iter_mut().zip(&mut settings.kits) {
         let bank = std::sync::Arc::make_mut(bank);
         bank.patterns[0].length = 64;
-        bank.patterns[0].steps[0][1] = 1;
         bank.patterns[0].steps[47][1] = 1;
+        let kit = std::sync::Arc::make_mut(kit);
+        kit.impact = 90;
+        for (i, lane) in kit.lanes.iter_mut().enumerate().skip(1) {
+            bank.patterns[0].steps[i - 1][i] = 1;
+            lane.delay_send = 105;
+        }
     }
     let old_bank = std::sync::Arc::downgrade(&settings.drum_patterns[0]);
+    let old_kit = std::sync::Arc::downgrade(&settings.kits[1]);
     send(&mut player, Command::StudioSettings(settings));
     send(&mut player, Command::Play);
     assert_eq!(render(&mut audio, &mut buf, 300), 0);
@@ -115,8 +121,10 @@ fn studio_drum_bank_replacement_and_clear_do_not_allocate_or_free_in_callback() 
         old_bank.upgrade().is_some(),
         "bank freed before UI retirement"
     );
+    assert!(old_kit.upgrade().is_some());
     player.collect_garbage();
     assert!(old_bank.upgrade().is_none());
+    assert!(old_kit.upgrade().is_none());
     send(&mut player, Command::StudioClear);
     assert_eq!(render(&mut audio, &mut buf, 1), 0);
     player.collect_garbage();

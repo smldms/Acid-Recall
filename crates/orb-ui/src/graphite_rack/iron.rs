@@ -17,6 +17,7 @@ enum Trim {
     Tune,
     Decay,
     Delay,
+    Shift,
 }
 const TRIMS: [Trim; 3] = [Trim::Tune, Trim::Decay, Trim::Delay];
 impl Trim {
@@ -24,7 +25,9 @@ impl Trim {
         match self {
             Self::Tune => ("tune", "TUNE", lane.tune.into(), -24, 24, 0),
             Self::Decay => ("decay", "DEC", lane.decay.into(), 0, 127, 127),
-            Self::Delay => ("delay", "IN DLY", lane.delay_ms.into(), 0, 50, 0),
+            Self::Delay => ("delay_send", "DELAY", lane.delay_send.into(), 0, 127, 0),
+            // Preserve the original MIDI and Recall assignments for the Alpha 12 offset.
+            Self::Shift => ("delay", "SHIFT", lane.delay_ms.into(), 0, 50, 0),
         }
     }
 
@@ -32,9 +35,15 @@ impl Trim {
         match self {
             Self::Tune => lane.tune = v as i8,
             Self::Decay => lane.decay = v as u8,
-            Self::Delay => lane.delay_ms = v as u8,
+            Self::Delay => lane.delay_send = v as u8,
+            Self::Shift => lane.delay_ms = v as u8,
         }
     }
+}
+
+fn trim_id(row: usize, column: usize, key: &str) -> String {
+    let machine = if row == 2 { "808" } else { "909" };
+    format!("studio.tr{machine}.{column}.{key}")
 }
 
 pub(super) fn short_name(name: &str, n: usize) -> String {
@@ -48,6 +57,15 @@ pub(super) fn short_name(name: &str, n: usize) -> String {
 impl App {
     fn drum_lane(&self, row: usize, column: usize) -> &Lane {
         &self.studio.settings.kits[row - 2].lanes[column]
+    }
+
+    fn set_drum_trim(&mut self, row: usize, column: usize, trim: Trim, v: i32) {
+        let lane = &mut Arc::make_mut(&mut self.studio.settings.kits[row - 2]).lanes[column];
+        if matches!(trim, Trim::Delay) && v > i32::from(lane.delay_send) {
+            crate::studio::midi::engage_tr_delay(&mut self.panel);
+        }
+        trim.set(lane, v);
+        self.tr_dirty();
     }
 
     fn tr_dirty(&mut self) {
@@ -180,8 +198,26 @@ impl App {
         let tip = if self.panel.vintage {
             format!("{native} · Vintage")
         } else {
+            let lane = self.drum_lane(row, column);
+            let delay = lane.delay_send;
+            let shift = lane.delay_ms;
+            // Small underlines show exactly which voices feed the shared echo.
+            if delay > 0 && self.panel.toggle_on("delay.on") {
+                let w = (rect.width() * 0.45).min(16. * rack.scale);
+                let center = rect.center_bottom() - vec2(0., 4. * rack.scale);
+                ui.painter().rect_filled(
+                    Rect::from_center_size(center, vec2(w, 2. * rack.scale)),
+                    1.,
+                    if selected {
+                        egui::Color32::BLACK
+                    } else {
+                        super::FX
+                    },
+                );
+            }
             format!(
-                "{native} · {name}\nRight-click or click again for sounds and input delay. Drop WAV / MP3 here."
+                "{native} · {name}   /   DELAY {delay}   /   SHIFT {shift} ms\n\
+                 Right-click or click again for sound controls. Drop WAV / MP3 here."
             )
         };
         let response = response.on_hover_text(tip);
@@ -334,38 +370,61 @@ impl App {
                 self.select_drum_sound(row, column, key);
             }
             ui.separator();
-            for trim in TRIMS {
-                let (_, _, mut v, min, max, _) = trim.spec(self.drum_lane(row, column));
+            for trim in TRIMS.into_iter().chain([Trim::Shift]) {
+                let (key, _, mut v, min, max, _) = trim.spec(self.drum_lane(row, column));
                 let (label, suffix) = match trim {
                     Trim::Tune => ("Tune", " st"),
                     Trim::Decay => ("Decay", ""),
-                    Trim::Delay => ("Input delay", " ms"),
+                    Trim::Delay => ("Delay send", ""),
+                    Trim::Shift => ("Shift", " ms"),
                 };
+                let id = trim_id(row, column, key);
                 if ui
                     .add(
-                        egui::Slider::new(&mut v, min..=max)
+                        crate::midi::slider(ui, &mut v, min..=max)
                             .text(label)
                             .suffix(suffix),
                     )
+                    .midi_menu(ui, &id)
                     .changed()
                 {
-                    trim.set(
-                        &mut Arc::make_mut(&mut self.studio.settings.kits[row - 2]).lanes[column],
-                        v,
-                    );
+                    self.set_drum_trim(row, column, trim, v);
+                }
+            }
+            let native_kick = column == 1 && self.source(row, column) == CLASSIC;
+            if column == 1 {
+                let mut impact = self.studio.settings.kits[row - 2].impact;
+                let id = trim_id(row, column, "impact");
+                if ui
+                    .add_enabled(
+                        native_kick,
+                        crate::midi::slider(ui, &mut impact, 0..=127).text("Impact"),
+                    )
+                    .midi_menu(ui, &id)
+                    .on_hover_text(
+                        "Shape the native kick attack and body. Zero bypasses the shaper.",
+                    )
+                    .on_disabled_hover_text("Select the original BD for kick shaping.")
+                    .changed()
+                {
+                    Arc::make_mut(&mut self.studio.settings.kits[row - 2]).impact = impact;
                     self.tr_dirty();
                 }
             }
             ui.horizontal(|ui| {
                 if ui.small_button("Reset knobs").clicked() {
-                    let lane =
-                        &mut Arc::make_mut(&mut self.studio.settings.kits[row - 2]).lanes[column];
+                    let kit = Arc::make_mut(&mut self.studio.settings.kits[row - 2]);
+                    if native_kick {
+                        kit.impact = 0;
+                    }
+                    let lane = &mut kit.lanes[column];
                     lane.tune = 0;
                     lane.decay = 127;
                     lane.delay_ms = 0;
+                    lane.delay_send = 0;
                     self.tr_dirty();
                 }
-                ui.weak("Input delay shifts each hit later.");
+                ui.weak("Shift moves each hit later.");
             });
         } else {
             ui.label("Select an instrument to change its sound.");
@@ -383,7 +442,6 @@ impl App {
         });
     }
 
-    /// Input delay is a trigger offset and independent of the mixer echo send.
     /// Accumulate sub-step movement in the drag so slow, fine adjustments are not lost.
     fn trim_knob(
         &mut self,
@@ -396,11 +454,7 @@ impl App {
         vertical: bool,
     ) {
         let (key, label, current, lo, hi, neutral) = trim.spec(self.drum_lane(row, column));
-        let id = format!(
-            "studio.{}.{}.{key}",
-            if row == 2 { "tr808" } else { "tr909" },
-            column
-        );
+        let id = trim_id(row, column, key);
         let response = ui
             .interact(
                 area,
@@ -431,11 +485,7 @@ impl App {
             v = updated.round() as i32;
         }
         if current != v {
-            trim.set(
-                &mut Arc::make_mut(&mut self.studio.settings.kits[row - 2]).lanes[column],
-                v,
-            );
-            self.tr_dirty();
+            self.set_drum_trim(row, column, trim, v);
         }
         let side = if vertical {
             area.width()
@@ -451,18 +501,19 @@ impl App {
         paint_mix_knob(ui, rack.scale, dial, (v - lo) as f32 / (hi - lo) as f32);
         let value = match trim {
             Trim::Tune => format!("{v:+} st"),
-            Trim::Delay => format!("{v} ms"),
-            Trim::Decay => v.to_string(),
+            Trim::Shift => format!("{v} ms"),
+            Trim::Decay | Trim::Delay => v.to_string(),
         };
         let help = match trim {
             Trim::Tune => "Pitch offset from the original voice",
             Trim::Decay => "Extra tail trim. At 127 the original decay is unchanged",
-            Trim::Delay => "Input delay. Shift every hit later without repeats",
+            Trim::Delay => "Send to the shared DELAY",
+            Trim::Shift => "Shift each hit later",
         };
         let text = if response.dragged() {
             value.clone()
         } else if matches!(trim, Trim::Delay) && v != 0 {
-            format!("IN {v} ms")
+            format!("DLY {v}")
         } else {
             label.into()
         };
@@ -479,15 +530,45 @@ impl App {
             Align2::CENTER_CENTER,
             &text,
             fitted_button_font(ui, rect, &text, 10.5 * rack.scale, rack.scale),
-            if v != neutral {
+            if matches!(trim, Trim::Delay) && v > 0 {
+                if self.panel.toggle_on("delay.on") {
+                    super::FX
+                } else {
+                    super::DIM
+                }
+            } else if v != neutral {
                 self.machine_colors(row).0
             } else {
                 INK
             },
         );
-        response.on_hover_text(format!(
-            "{help} · {value}\nDrag vertically. Shift for fine control. Double-click to reset."
-        ));
+        response.on_hover_ui(|ui| {
+            ui.label(format!("{help} · {value}"));
+            if matches!(trim, Trim::Delay) {
+                let on = self.panel.toggle_on("delay.on");
+                let steps = self.panel.display("delay.steps").unwrap_or(3);
+                let grid = if self.panel.switch_position("delay.triplet") == 0 {
+                    "TRIPLET"
+                } else {
+                    "STRAIGHT"
+                };
+                let feedback = self.panel.value("delay.feedback").unwrap_or_default();
+                ui.colored_label(super::FX, format!("{steps} × {grid}   /   FDBK {feedback}"));
+                if !on {
+                    ui.label("DELAY is off. Enable it in FX or raise this send.");
+                }
+                let machine = self
+                    .panel
+                    .value(&format!("mixer{}.delay", row + 1))
+                    .unwrap_or_default();
+                if machine > 0 {
+                    ui.label(format!(
+                        "The whole kit also sends at {machine}. Set it to zero for individual sends."
+                    ));
+                }
+            }
+            ui.small("Drag vertically. Shift for fine control. Double-click to reset.");
+        });
     }
 
     fn level_id(row: usize, column: usize) -> String {
@@ -647,6 +728,7 @@ mod tests {
         let lane = &mut Arc::make_mut(&mut app.studio.settings.kits[1]).lanes[8];
         lane.import("Glass".to_owned(), samples.clone());
         lane.delay_ms = 9;
+        lane.delay_send = 48;
         let old_pattern = app.panel.pattern_bytes(3);
         app.select_drum_sound(3, 3, CLASSIC);
         app.select_drum_sound(3, 4, FIRST_IRON);
@@ -671,6 +753,7 @@ mod tests {
         assert!(cleared.sample.is_none() && cleared.asset.is_none() && cleared.name.is_empty());
         assert_eq!(cleared.source, CLASSIC);
         assert_eq!(cleared.delay_ms, 9);
+        assert_eq!(cleared.delay_send, 48);
         assert!(saved.lanes[8].sample.is_some());
         app.select_drum_sound(2, 7, IRON);
         assert_eq!(app.drum_labels(2, 7).0, "LINK");
@@ -718,9 +801,12 @@ mod tests {
             app.panel.select_instrument(false, 8);
             frame(&ctx, &mut app, fit, size, vec![]);
             for (row, column, key) in [
-                (2, 11, "studio.tr808.11.delay"),
-                (3, 8, "studio.tr909.8.delay"),
+                (2, 11, "studio.tr808.11.delay_send"),
+                (3, 8, "studio.tr909.8.delay_send"),
             ] {
+                app.panel.adopt("delay.on", 0);
+                app.panel.adopt("delay.feedback", 47);
+                app.panel.adopt("delay.steps", 5);
                 let id = Id::unique(("tr-knob", key, false));
                 let at = ctx.read_response(id).unwrap().interact_rect.center();
                 let moved = at - vec2(0., 35.);
@@ -733,8 +819,13 @@ mod tests {
                 );
                 frame(&ctx, &mut app, fit, size, vec![Event::PointerMoved(moved)]);
                 frame(&ctx, &mut app, fit, size, vec![mouse(moved, false)]);
-                assert_eq!(app.drum_lane(row, column).delay_ms, 10);
-                assert_eq!(app.drum_lane(row, 1).delay_ms, 0);
+                assert_eq!(app.drum_lane(row, column).delay_send, 26);
+                assert_eq!(app.drum_lane(row, column).delay_ms, 0);
+                assert_eq!(app.drum_lane(row, 1).delay_send, 0);
+                assert!(app.panel.toggle_on("delay.on"));
+                assert_eq!(app.panel.display("delay.steps"), Some(5));
+                assert_eq!(app.panel.value("delay.feedback"), Some(47));
+                assert_eq!(app.panel.value(&format!("mixer{}.delay", row + 1)), Some(0));
                 assert!(app.doc.modified);
             }
         }

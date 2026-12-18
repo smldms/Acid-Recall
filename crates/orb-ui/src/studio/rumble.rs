@@ -4,7 +4,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2,
 use orb_engine::studio::rumble::{DIVISIONS, GROOVES, KNOBS, PRESETS, Rumble};
 use std::path::{Path, PathBuf};
 
-const LIME: Color32 = Color32::from_rgb(190, 215, 126);
+const RUMBLE: Color32 = Color32::from_rgb(255, 171, 105);
 
 const CADENCES: [(&str, &str); GROOVES.len() + 1] = [
     ("ROOM", "Room · no rhythmic taps"),
@@ -154,7 +154,7 @@ fn label_button(ui: &mut Ui, area: Rect, label: &str, on: bool) -> egui::Respons
         area,
         2.0,
         if on {
-            LIME
+            RUMBLE
         } else if resp.hovered() {
             Color32::from_gray(60)
         } else {
@@ -210,7 +210,7 @@ fn control(ui: &mut Ui, area: Rect, i: usize, r: &mut Rumble, bpm: f32) {
             .map(|k| center + Vec2::angled(angle(pos * (k as f32 / 24.0))) * radius)
             .collect();
         ui.painter()
-            .add(egui::Shape::line(arc, Stroke::new(1.4, LIME)));
+            .add(egui::Shape::line(arc, Stroke::new(1.4, RUMBLE)));
     }
     ui.painter().line_segment(
         [center, center + Vec2::angled(angle(pos)) * radius * 0.8],
@@ -241,7 +241,7 @@ fn control(ui: &mut Ui, area: Rect, i: usize, r: &mut Rumble, bpm: f32) {
             Align2::CENTER_BOTTOM,
             &detail,
             FontId::monospace(9.0),
-            LIME,
+            RUMBLE,
         );
     }
     response.on_hover_text(format!(
@@ -260,11 +260,11 @@ impl App {
         let top = area.top();
         let x = area.left();
         ui.painter()
-            .rect_filled(rect, 4.0, Color32::from_rgb(29, 31, 32));
+            .rect_filled(rect, 4.0, Color32::from_rgb(40, 34, 31));
         ui.painter().rect_stroke(
             rect,
             4.0,
-            Stroke::new(1.0, Color32::from_gray(55)),
+            Stroke::new(1.0, Color32::from_rgb(132, 91, 68)),
             egui::StrokeKind::Inside,
         );
         ui.scope_builder(
@@ -282,7 +282,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     "KICK RUMBLE",
                     FontId::proportional(12.0),
-                    LIME,
+                    RUMBLE,
                 );
                 let cw = (w - 126.0).clamp(54.0, 110.0);
                 ui.scope_builder(

@@ -737,6 +737,9 @@ impl ChannelDevice for Tr909 {
     fn set_voice_kit(&mut self, kit: Option<&Arc<kit::Kit>>) {
         self.rack.set(kit);
     }
+    fn drum_delay_stem(&self) -> Option<&Block> {
+        self.rack.delay_stem()
+    }
     fn set_studio_kit(&mut self, iron: bool, decay: u8) {
         self.iron = iron;
         // The ride is much longer than a hat. A cubic taper gives ~52 ms
@@ -803,8 +806,9 @@ impl ChannelDevice for Tr909 {
     /// Slot 14, 0x1002B6F0: the bus is zeroed, then the voices add in this order: BD A, BD B,
     /// SD, LT, MT, HT, RS, CP, CH, OH, crash, ride (every per-instrument output is null in the
     /// export, so all go to bus 0).
-    fn process(&mut self, bus: &mut Block, _ctx: &BlockContext) {
+    fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
         bus.fill(0.0);
+        self.rack.begin_block(&ctx.tables.level);
         self.rack.mix(BD, bus, |out| {
             for v in &mut self.filter {
                 v.process(out);

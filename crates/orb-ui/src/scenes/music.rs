@@ -167,11 +167,14 @@ impl Bank {
                         && let Some((_, column, field)) = crate::studio::midi::tr_target(id)
                     {
                         let from = &prior.lanes[column];
-                        let to = &mut std::sync::Arc::make_mut(&mut dest.kits[i]).lanes[column];
+                        let kit = std::sync::Arc::make_mut(&mut dest.kits[i]);
+                        let to = &mut kit.lanes[column];
                         match field {
+                            "impact" => kit.impact = prior.impact,
                             "tune" => to.tune = from.tune,
                             "decay" => to.decay = from.decay,
                             "delay" => to.delay_ms = from.delay_ms,
+                            "delay_send" => to.delay_send = from.delay_send,
                             _ => {}
                         }
                     }
@@ -433,11 +436,13 @@ pub(super) fn morph(a: &Snapshot, b: &Snapshot, amount: u16) -> Snapshot {
         o.hat_tail[i] = mix(f64::from(a.hat_tail[i]), f64::from(b.hat_tail[i])).round() as u8;
         if a.kits[i] != b.kits[i] {
             let kit = std::sync::Arc::make_mut(&mut o.kits[i]);
+            kit.impact = mix(f64::from(a.kits[i].impact), f64::from(b.kits[i].impact)).round() as u8;
             for (j, z) in kit.lanes.iter_mut().enumerate().skip(1) {
                 let (x, y) = (&a.kits[i].lanes[j], &b.kits[i].lanes[j]);
                 z.tune = mix(f64::from(x.tune), f64::from(y.tune)).round() as i8;
                 z.decay = mix(f64::from(x.decay), f64::from(y.decay)).round() as u8;
                 z.delay_ms = mix(f64::from(x.delay_ms), f64::from(y.delay_ms)).round() as u8;
+                z.delay_send = mix(f64::from(x.delay_send), f64::from(y.delay_send)).round() as u8;
             }
         }
         o.drum_gain_db[i] = mix(a.drum_gain_db[i], b.drum_gain_db[i]);

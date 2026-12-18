@@ -85,15 +85,17 @@ impl Field {
             return PRESETS.get(index).map_or("?", |preset| preset.0).into();
         }
         let choices: &[&str] = match self.id {
-            "osc_mode" => &["Blend", "Ring", "Phase", "FM4", "Sync Fold"],
+            "osc_mode" => &["Blend", "Ring", "Phase", "FM4", "Sync Fold", "Alloy"],
             "filter_mode" => &["LP", "BP", "HP", "Notch"],
             "lfo_target" => &["Colour", "Filter", "Pitch", "Mix"],
             "lfo_shape" => &["Sine", "Tri", "Ramp", "Square"],
+            "fm_algorithm" if slot.patch.osc_mode == 5 => &["Plate", "Glass", "Motor", "Choir"],
             "fm_algorithm" => &["Cascade", "Pairs", "Fan", "Branch"],
             key if key.ends_with(".source") => &["Off", "LFO", "Amp env", "Timbre", "Motion", "Width", "Space"],
             key if key.ends_with(".dest") => match slot.patch.osc_mode {
                 3 => &["FM index", "Feedback", "Cutoff", "Mix", "Pitch", "Drive"],
                 4 => &["Fold", "Sync", "Cutoff", "Mix", "Pitch", "Drive"],
+                5 => &["Brightness", "Spread", "Cutoff", "Metal", "Pitch", "Drive"],
                 _ => &["Wave A", "Wave B", "Cutoff", "Mix", "Pitch", "Drive"],
             },
             _ => &[],
@@ -164,11 +166,11 @@ pub(crate) static FIELDS: &[Field] = &[
     field!("fm_feedback", "FM feedback", Unit, patch.fm_feedback),
     field!("fold", "Wavefold amount", Unit, patch.fold),
     field!("sync", "Sync amount", Unit, patch.sync),
-    field!("osc_mode", "Oscillator engine", Choice(4), patch.osc_mode),
+    field!("osc_mode", "Oscillator engine", Choice(5), patch.osc_mode),
     field!("filter_mode", "Filter mode", Choice(3), patch.filter_mode),
     field!("lfo_target", "LFO destination", Choice(3), patch.lfo_target),
     field!("lfo_shape", "LFO shape", Choice(3), patch.lfo_shape),
-    field!("fm_algorithm", "FM algorithm", Choice(3), patch.fm_algorithm),
+    field!("fm_algorithm", "FM algorithm / Alloy material", Choice(3), patch.fm_algorithm),
     field!("transpose_b", "Oscillator B transpose", Semitones, patch.transpose_b),
     field!("fm_ratio2", "FM operator 2 ratio", Ratio, patch.fm_ratios[0]),
     field!("fm_ratio3", "FM operator 3 ratio", Ratio, patch.fm_ratios[1]),

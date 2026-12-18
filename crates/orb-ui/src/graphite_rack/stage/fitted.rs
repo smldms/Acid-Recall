@@ -77,7 +77,7 @@ impl App {
                 }
                 continue;
             }
-            frame(ui, rect);
+            instrument_panel(ui, rect, self.machine_colors(row).0);
             if focus == Some(row) {
                 ui.painter().rect_stroke(
                     rect,
@@ -86,8 +86,8 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
             }
-            let inner = rect.shrink2(vec2(4.0, 3.0));
-            let quick = inner.height() >= 95.0;
+            let inner = rect.shrink2(vec2(6.0, 4.0));
+            let quick = inner.height() >= 85.0;
             let keys = focus.is_none() || inner.height() >= 55.0 || row == 4;
             let mut head = inner;
             if keys {
@@ -119,7 +119,18 @@ impl App {
         let page_rect =
             Rect::from_min_max(pos2(split, rect.top()), pos2(start - 5.0, rect.bottom()));
         let grid = Rect::from_min_max(pos2(start, rect.top()), rect.max);
-        let key = |i| cell(grid, i, 16);
+        // Group the keys by beats, retaining a uniform sixteenth-note spacing.
+        let key = |i| {
+            let mut r = cell(grid, i, 16);
+            let inset = (r.width() * 0.065).clamp(1.0, 3.0);
+            if i % 4 == 0 {
+                r.min.x += inset;
+            }
+            if i % 4 == 3 {
+                r.max.x -= inset;
+            }
+            r
+        };
         let accent = if row < 2 {
             if self.studio.settings.synth_slots[row].editing_synth() {
                 SYN[row]
@@ -134,7 +145,10 @@ impl App {
             ui.painter().hline(
                 beat.x_range(),
                 beat.top() - 2.0,
-                Stroke::new(1.0, if group == 0 { accent } else { DIM }),
+                Stroke::new(
+                    1.5,
+                    accent.gamma_multiply(if group % 2 == 0 { 0.80 } else { 0.36 }),
+                ),
             );
         }
         self.fit_voice(ui, row, rack, voices);
@@ -154,10 +168,45 @@ impl App {
         if row < 2 {
             let slot = &self.studio.settings.synth_slots[row];
             let synth = slot.editing_synth();
+            let n = if synth { 4 } else { 3 };
+            if synth {
+                let trigger = accent_button(
+                    ui,
+                    rack,
+                    cell(voices, 1, n),
+                    ("fit-presets", row),
+                    "SOUND",
+                    true,
+                    SYN[row],
+                );
+                if trigger.rect.width() > 68. {
+                    let c = trigger.rect.right_center() - vec2(8., 0.);
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![c + vec2(-4., -2.), c + vec2(4., -2.), c + vec2(0., 3.)],
+                        CHASSIS,
+                        Stroke::NONE,
+                    ));
+                }
+                let mut changed = false;
+                egui::Popup::menu(&trigger).show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(280.)
+                        .show(ui, |ui| {
+                            changed = acid_synth::factory_bank(
+                                ui,
+                                &mut self.studio.settings.synth_slots[row],
+                            );
+                        });
+                });
+                if changed {
+                    self.studio.changed();
+                    self.doc.modified = true;
+                }
+            }
             if button(
                 ui,
                 rack,
-                cell(voices, 0, 3),
+                cell(voices, 0, n),
                 ("fit-layer", row),
                 if synth { "VIEW SYN" } else { "VIEW TB" },
                 false,
@@ -174,7 +223,7 @@ impl App {
             if button(
                 ui,
                 rack,
-                cell(voices, 1, 3),
+                cell(voices, n - 2, n),
                 ("fit-link", row),
                 "LINK A/B",
                 linked,
@@ -184,7 +233,7 @@ impl App {
             {
                 self.generator.options.link_tb = !linked;
             }
-            self.rack_random_button(ui, rack, row, cell(voices, 2, 3));
+            self.rack_random_button(ui, rack, row, cell(voices, n - 1, n));
         } else if row < 4 {
             let rack = Rack {
                 scale: rack.scale.min(voices.width() / 360.0),
@@ -231,7 +280,7 @@ impl App {
         key: impl Fn(usize) -> Rect,
     ) {
         let slot = &self.studio.settings.synth_slots[row];
-        let playing = self.panel.transport.playing && slot.sequence_enabled;
+        let playing = self.panel.transport.playing && slot.enabled && slot.sequence_enabled;
         let cursor = self.panel.transport.position.max(0) as usize
             / usize::from(slot.ticks_per_step())
             % slot.step_count();
@@ -242,26 +291,7 @@ impl App {
                     .rect_filled(key(i), 3.0, Color32::from_black_alpha(85));
                 continue;
             }
-            let root = slot
-                .step(index)
-                .notes
-                .iter()
-                .copied()
-                .find(|&note| note != 0);
-            let label = root
-                .map(acid_synth::pitch_name)
-                .unwrap_or_else(|| "–".into());
-            if button(
-                ui,
-                rack,
-                key(i),
-                (row, "acid-step", index),
-                &label,
-                root.is_some(),
-            )
-            .on_hover_text("Edit notes and duration in Chord Lab")
-            .clicked()
-            {
+            if acid_synth::step_key(ui, rack, key(i), row, index, slot).clicked() {
                 self.panel.focus = row;
                 ui.data_mut(|d| {
                     d.insert_temp(egui::Id::unique(("acid-selected-step", row)), index);
@@ -293,13 +323,14 @@ impl App {
         for i in 0..16 {
             let index = page * 16 + i;
             let value = &mut lane.steps[index];
-            let response = button(
+            let response = accent_button(
                 ui,
                 rack,
                 key(i),
                 ("fit-sample-step", index),
                 &(i + 1).to_string(),
                 *value != 0,
+                SAMPLER,
             );
             if response.clicked() {
                 *value = if *value == 0 { 100 } else { 0 };

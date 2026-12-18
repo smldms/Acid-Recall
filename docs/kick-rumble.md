@@ -16,9 +16,20 @@ Pulses follow each actual hit, including an off-grid or syncopated kick. There i
 
 ## A heavy kick without programming accents
 
-For a starting point at 137 BPM set the 909 BD level to 101/127, Tune to 51, Attack to 100 and Decay to 59. Try **Gallop** at 23%, then **Triplet** at the same depth. Start with the BD soloed and add the hats once the rebounds sit under the kick. If an imported kick already has a long bass tail, start lower and increase Pump.
+In Studio, select **BD → SOUND → Impact**. The control drives a short attack envelope, reinforces the body for about a tenth of a second and rounds off loud peaks. It works on the native BD of each TR, ahead of the track delay send, the strip and the rumble. Zero bypasses this processing. Changes take effect on the next hit. User samples and other sounds assigned to the BD slot keep their own dynamics.
 
-The four rhythmic modes reinforce the body of the original kick before the first delayed pulse. The extra gain backs off on louder kicks. No accent is added to the pattern. With the return disabled, or with Depth at zero, only the original kick remains after the short smoothing ramp. The eight ROOM presets keep their diffuse sound. Saved groove patches retain their parameters and use the revised sound. Recheck the balance on older projects, especially with high Depth.
+Blank Studio projects start with **Impact 88/127** on each BD. The strip faders and master stay at 100. The following settings refer to the instrument knobs on the expanded TR panels. Additional SOUND tuning and decay trims start at their neutral values.
+
+| Native BD | Level | Tone | Tune | Attack | Decay |
+| --- | --- | --- | --- | --- | --- |
+| TR-909 | 109 | — | 51 | 113 | 80 |
+| TR-808 | 117 | 115 | — | — | 80 |
+
+An older project opens at Impact 0. Select a native kick to try the new sound. Store the scene and save a separate .recall file with alpha 13 or later. Vintage mode bypasses this processing.
+
+At 137 BPM, start with the dry kick. Try **Gallop** at 23%, then **Triplet** at the same depth. Add the hats once the rebounds sit under the kick. If an imported kick already has a long bass tail, start lower and increase Pump.
+
+The four rhythmic modes reinforce the body of the original kick before the first delayed pulse. The extra gain backs off on louder kicks. No accent is added to the pattern. With the return disabled, or with Depth at zero, the dry kick remains, including any Impact setting, after the short smoothing ramp. The eight ROOM presets keep their diffuse sound. Saved groove patches retain their parameters and use the revised sound. Recheck the balance on older projects, especially with high Depth.
 
 ## Playing the return
 

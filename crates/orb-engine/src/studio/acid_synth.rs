@@ -58,9 +58,9 @@ pub struct Patch {
     pub sub: f32,
     pub drive: f32,
     pub chorus: f32,
-    /// Blend, ring modulation, two-oscillator phase modulation, FM4 or Sync Fold.
+    /// Blend, ring modulation, two-oscillator phase modulation, FM4, Sync Fold or Alloy.
     pub osc_mode: u8,
-    /// Cascade, parallel pairs, fan-in or split stack.
+    /// FM topology or Alloy material (Plate, Glass, Motor, Choir).
     pub fm_algorithm: u8,
     /// Frequency ratios of the second, third and fourth operators.
     pub fm_ratios: [f32; 3],
@@ -309,7 +309,7 @@ impl Slot {
         p.glide = unit(p.glide);
         for range in &mut p.macro_ranges { *range = range.map(unit); }
         p.transpose_b = p.transpose_b.clamp(-24, 24);
-        p.osc_mode = p.osc_mode.min(4);
+        p.osc_mode = p.osc_mode.min(5);
         p.fm_algorithm = p.fm_algorithm.min(3);
         for ratio in &mut p.fm_ratios {
             *ratio = if ratio.is_finite() { ratio.clamp(0.25, 12.0) } else { 1.0 };
@@ -429,6 +429,7 @@ impl Tuning {
 
 #[derive(Default, Clone, Copy)]
 struct Voice {
+    note: u8,
     live_key: Option<u16>,
     sequenced: bool,
     retiring: bool,
@@ -489,8 +490,20 @@ impl Instrument {
         let now = self.live.sample;
         match event {
             Event::Audition { notes, frames } => {
+                // A shorter preview replaces the whole previous voicing. Keep hardware keys.
+                for n in &mut self.live.notes {
+                    if n.is_some_and(|p| p.key & 0x8000 != 0) { *n = None; }
+                }
+                self.live.refresh();
+                for v in &mut self.voices {
+                    if v.live_key.is_some_and(|key| key & 0x8000 != 0) {
+                        v.live_key = None;
+                        v.retiring = true;
+                        v.end_tick = f64::NEG_INFINITY;
+                    }
+                }
                 for (i, pitch) in notes.into_iter().enumerate() {
-                    if pitch == 0 { continue; }
+                    if pitch == 0 || notes[..i].contains(&pitch) { continue; }
                     // Physical inputs use only the low 15 bits.
                     let key = 0x8000 | i as u16;
                     self.live_event(Event::On { key, pitch, velocity: 102, grid: 0 }, tick, advance);
@@ -563,7 +576,7 @@ impl Instrument {
     fn voice(bank: &Bank, tuning: &Tuning, note: u8, end_tick: f64) -> Voice {
         let (increment, level) = bank.pitches[usize::from(note.min(127))];
         let tuned = tuning.prepare(increment, level);
-        Voice { increment, level, tuned, end_tick, velocity: 1.0, ..Voice::default() }
+        Voice { note, increment, level, tuned, end_tick, velocity: 1.0, ..Voice::default() }
     }
 
     fn trigger(&mut self, bank: &Bank, tuning: &Tuning, step: Step, end_tick: f64) {
@@ -630,7 +643,11 @@ impl Instrument {
             self.last_step = None;
         }
         let p = slot.patch;
-        if self.mono != p.mono { self.glide_pitch = 0.0; }
+        if self.mono != p.mono {
+            self.glide_pitch = 0.0;
+            // Chase sustained steps in the new mode, even between two distant onsets.
+            if self.last_step.is_some() { self.phrase_changed(); }
+        }
         self.mono = p.mono;
         self.compensated = p.compensated;
         let glide_rate = 1.0 / (1.0 + RATE * 0.32 * p.glide * p.glide);
@@ -675,7 +692,9 @@ impl Instrument {
         let semitones = 12.0 * pitch_offset + if p.lfo_target == 2 { lfo } else { 0.0 };
         let pitch = if semitones == 0.0 { 1.0 } else { 2.0_f32.powf(semitones / 12.0) };
         let mix = (p.mix + mix_offset + if p.lfo_target == 3 { 0.5 * lfo } else { 0.0 }).clamp(0.0, 1.0);
-        let model = models::Controls::new(&p, color, [wave_a_offset, wave_b_offset], mix);
+        let model = models::Controls::new(
+            &p, color, [wave_a_offset, wave_b_offset], mix, self.lfo, motion,
+        );
         let wave_a = Shape::new(p.wave_a + color + wave_a_offset);
         let wave_b = Shape::new(p.wave_b - 0.6 * color + wave_b_offset);
         let drive = (p.drive + drive_offset).clamp(0.0, 1.0);
@@ -839,6 +858,15 @@ impl Instrument {
             }
         }
         f64::from(side * width * self.blend * 0.22)
+    }
+
+    /// MIDI target of each gated voice. Release tails are not held keys.
+    pub(super) fn held_notes(&self) -> [u8; VOICES] {
+        let tick = self.last_tick.unwrap_or(0.0);
+        std::array::from_fn(|i| {
+            let v = &self.voices[i];
+            if v.increment != 0.0 && !v.retiring && tick < v.end_tick { v.note } else { 0 }
+        })
     }
 
     pub fn gate(&self, tick: f64) -> bool {
@@ -1153,7 +1181,7 @@ mod tests {
         }
         let bank = Bank::new();
         let tuning = Tuning { pitch: 1.0, detune: 1.0, transpose: 1.0, shift_a: 0, shift_b: 0,
-            model: models::Controls::new(&Patch::INIT, 0.0, [0.0; 2], 0.5) };
+            model: models::Controls::new(&Patch::INIT, 0.0, [0.0; 2], 0.5, 0.0, 0.0) };
         synth.trigger(&bank, &tuning, Step { notes: [48, 52, 55, 59], gate_steps: 1 }, 192.0);
         assert_eq!(synth.voices.iter().filter(|v| v.end_tick == 192.0).count(), 4);
     }
@@ -1196,7 +1224,9 @@ fn draw_preview(bank: &Bank, patch: &Patch, macros: [f32; 4], samples: &mut [f32
         if route.dest == 3 { mix_offset += amount; }
     }
     let mix = (patch.mix + mix_offset).clamp(0.0, 1.0);
-    let controls = models::Controls::new(patch, (macros[0] - 0.5) * 0.5, offsets, mix);
+    let controls = models::Controls::new(
+        patch, (macros[0] - 0.5) * 0.5, offsets, mix, 0.0, macros[1],
+    );
     const FRAMES: usize = 401;
     let mut cycle = [0.0; FRAMES];
     let rates = controls.rates(220.0 / RATE);

@@ -4,9 +4,12 @@ use super::{ACID, App, DIM, INK, NOTES, Rack, Ui, button, egui, fitted_button_fo
 use crate::midi::MidiMenu;
 use crate::studio::midi::acid::{Domain, Field};
 use orb_engine::studio::acid_presets::{
-    ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
+    ALLOY_START, ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
 };
 use orb_engine::studio::acid_synth::{PhraseLength, Slot};
+
+mod voicing;
+pub(super) use voicing::{chord_label, step_key, symbol};
 
 pub(super) const RATES: [(u16, &str); 5] = [
     (48, "1/16"), (96, "1/8"), (192, "1/4"), (384, "1/2"), (768, "1 bar"),
@@ -55,6 +58,34 @@ fn step_id(row: usize) -> egui::Id {
 
 pub(super) fn apply_preset(slot: &mut Slot, index: usize) {
     slot.select_factory_preset(index);
+}
+
+/// Keep the engine's on-disk preset numbers stable when presenting the latest bank first.
+pub(super) fn factory_bank(ui: &mut Ui, slot: &mut Slot) -> bool {
+    let mut changed = false;
+    ui.set_min_width(188.);
+    for index in (ALLOY_START..PRESETS.len()).chain(0..ALLOY_START) {
+        let heading = match index {
+            ALLOY_START => Some("ALLOY   /   Industrial pads"),
+            0 => Some("Factory"),
+            EXPERIMENTAL_START => Some("Experimental"),
+            INDUSTRIAL_START => Some("Industrial"),
+            RAW_START => Some("Raw"),
+            ATMOS_START => Some("Atmos"),
+            _ => None,
+        };
+        if let Some(title) = heading {
+            if index != ALLOY_START { ui.separator(); }
+            ui.colored_label(ACID, title);
+        }
+        let active = index == usize::from(slot.preset) && slot.user_preset.is_empty();
+        if ui.selectable_label(active, PRESETS[index].0).clicked() {
+            apply_preset(slot, index);
+            changed = true;
+            ui.close();
+        }
+    }
+    changed
 }
 
 /// Both editors change the same saved length, including the historical 128-bar option.
@@ -129,6 +160,11 @@ fn pinned_control(ui: &mut Ui, rack: Rack, row: usize, field: &Field, slot: &mut
     let name_rect = rack.rect(x, y, 43.0, 14.0);
     ui.painter().rect_filled(rect, rack.scale*2.0, egui::Color32::from_rgb(23,26,26));
     let label = match field.id {
+        "wave_a" if slot.patch.osc_mode == 5 => "Bright",
+        "wave_b" if slot.patch.osc_mode == 5 => "Spread",
+        "mix" if slot.patch.osc_mode == 5 => "Metal",
+        "detune" if slot.patch.osc_mode == 5 => "Drift",
+        "fm_algorithm" if slot.patch.osc_mode == 5 => "Material",
         "wave_a" => "Table A", "wave_b" => "Table B", "mix" => "Balance",
         "filter_env" => "Filter env", "transpose_b" => "B transpose", "cutoff" => "Cutoff",
         "lfo_division" => "LFO div", "fm_ratio2" => "OP2 ratio", "fm_ratio3" => "OP3 ratio",
@@ -163,27 +199,7 @@ impl App {
                     .width(ui.available_width())
                     .selected_text(if slot.user_preset.is_empty() { PRESETS[preset].0 } else { &slot.user_preset })
                     .show_ui(ui, |ui| {
-                        for (index, (name, _)) in PRESETS.iter().enumerate() {
-                            if index == 0 {
-                                ui.strong("Factory");
-                            } else if index == EXPERIMENTAL_START {
-                                ui.separator();
-                                ui.strong("Experimental");
-                            } else if index == INDUSTRIAL_START {
-                                ui.separator();
-                                ui.strong("Industrial");
-                            } else if index == RAW_START {
-                                ui.separator();
-                                ui.strong("Raw");
-                            } else if index == ATMOS_START {
-                                ui.separator();
-                                ui.strong("Atmos");
-                            }
-                            if ui.selectable_label(index == preset && slot.user_preset.is_empty(), *name).clicked() {
-                                apply_preset(slot, index);
-                                changed = true;
-                            }
-                        }
+                        changed |= factory_bank(ui,slot);
                     });
             },
         );
@@ -276,13 +292,8 @@ impl App {
             / usize::from(slot.ticks_per_step().max(1)) % slot.step_count();
         for column in 0..(slot.step_count() - page * 16).min(16) {
             let index = page * 16 + column;
-            let step = slot.step(index);
-            let root = step.notes.iter().copied().find(|&n| n != 0);
-            let label = root.map(pitch_name).unwrap_or_else(|| "–".into());
-            let response = button(
-                ui, rack, rack.rect(224.0 + column as f32 * 38.0, y + 126.0, 34.0, 27.0),
-                (row, "acid-step", index), &label, root.is_some(),
-            ).on_hover_text(format!("Step {}: click to edit notes and duration", index + 1));
+            let rect = rack.rect(224.0 + column as f32 * 38.0, y + 126.0, 34.0, 27.0);
+            let response = step_key(ui, rack, rect, row, index, slot);
             if response.clicked() {
                 self.panel.focus = row;
                 ui.ctx().data_mut(|d| {
@@ -290,7 +301,7 @@ impl App {
                     d.insert_temp(chord_id, Some(row));
                 });
             }
-            if slot.sequence_enabled && self.panel.transport.playing && cursor == index {
+            if slot.enabled && slot.sequence_enabled && self.panel.transport.playing && cursor == index {
                 ui.painter().rect_filled(
                     rack.rect(225.0 + column as f32 * 38.0, y + 120.0, 32.0, 2.0), 0.0, ACID,
                 );

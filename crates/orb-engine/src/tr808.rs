@@ -651,6 +651,9 @@ impl ChannelDevice for Tr808 {
     fn set_voice_kit(&mut self, kit: Option<&Arc<kit::Kit>>) {
         self.rack.set(kit);
     }
+    fn drum_delay_stem(&self) -> Option<&Block> {
+        self.rack.delay_stem()
+    }
     fn set_studio_kit(&mut self, iron: bool, decay: u8) {
         self.iron = iron;
         // A SIMPLE envelope advances per pair of samples. The squared taper
@@ -706,8 +709,9 @@ impl ChannelDevice for Tr808 {
     /// Slot 14, 0x100280B0: the bus is zeroed, then the voices add in this order: BD A, BD B,
     /// SD, LT, MT, HT, RS/CL, CP/MA, CB, OH, CH, CY (every per-instrument output is null in the
     /// export, so all go to bus 0).
-    fn process(&mut self, bus: &mut Block, _ctx: &BlockContext) {
+    fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
         bus.fill(0.0);
+        self.rack.begin_block(&ctx.tables.level);
         let [a, b, cy] = &mut self.filter;
         self.rack.mix(BD, bus, |out| {
             a.process(out);

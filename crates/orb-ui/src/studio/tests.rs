@@ -164,6 +164,44 @@ fn check_comp(app: &mut App, audio: &mut Audio, route: u8, enabled: bool) {
 }
 
 #[test]
+fn fresh_studio_kicks_have_headroom_without_an_accent_or_rumble() {
+    for row in [2, 3] {
+        let (mut app, mut audio, ctx) = setup();
+        let standard = crate::session::open_bytes(&app.song_bytes().unwrap(), "plain.rbs").unwrap();
+        app.studio.modern = true;
+        app.start(None);
+        app.studio_poll(&ctx);
+        finish(&mut app, &mut audio, &ctx);
+        check_comp(&mut app, &mut audio, 1, true);
+        assert!(!app.doc.modified && !app.studio.limiter_bypassed);
+        assert_eq!(app.panel.value("tr808.bd_level"), Some(117));
+        assert_eq!(app.panel.value("tr909.bd_level"), Some(109));
+        let frame = &mut audio.current_mut().frame;
+        let settings = &frame.studio.as_ref().unwrap().settings;
+        assert_eq!(settings.kits[row - 2].impact, 88);
+        assert!(!settings.rumble.enabled);
+        assert_eq!(settings.rumble.values[0], 0.23);
+        assert_eq!(frame.devices.mixer.live.master, 100);
+        assert_eq!(frame.devices.mixer.live.channels[row].level, 100);
+        let seq = frame.devices.channels[row].patterns_mut().unwrap();
+        for n in [0, 4, 8, 12] {
+            assert_eq!(seq[2 + n * 12], 0);
+            seq[3 + n * 12] = if row == 2 { 1 } else { 2 };
+        }
+        app.studio_command(Command::Tempo(137_000));
+        app.studio_command(Command::Play);
+        let mut frames = vec![0.0; 88_200];
+        audio.render_f32(&mut frames);
+        let peak = frames.iter().map(|x| x.abs()).fold(0.0, f32::max);
+        assert!((0.26..0.45).contains(&peak), "TR row {row} peak={peak}");
+
+        // Opening a legacy file after a fresh Studio must not inherit IMPACT.
+        app.adopt(Path::new("plain.rbs"), standard);
+        assert_eq!(app.studio.settings.kits[row - 2].impact, 0);
+    }
+}
+
+#[test]
 fn master_comp_starts_engaged_in_studio_only_and_new_restores_it() {
     let (mut app, mut audio, _) = setup();
     check_comp(&mut app, &mut audio, 0, true);
@@ -791,5 +829,43 @@ fn forge_137_recalls_portable_user_drums_and_input_delays() {
         check_comp(&mut app,&mut audio,1,true);
         let st=&audio.current_mut().frame.studio.as_ref().unwrap().settings;
         assert!(st.kits == *kits, "scene {} did not reach the engine", i+1);
+    }
+}
+
+#[test]
+fn alloy_137_keeps_chords_track_echo_and_kick_independent_across_recalls() {
+    use orb_engine::studio::acid_presets::ALLOY_START;
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    app.open_now(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/demos/Foundry-ALLOY-137.recall"));
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    assert_eq!(app.panel.transport.tempo, 137_000);
+    let scenes: Vec<_> = app.scenes.bank.snapshots().cloned().collect();
+    assert_eq!(scenes.len(), 8);
+    for i in [3, 0, 6, 2, 1, 7, 5, 4] {
+        let scene = &scenes[i];
+        assert_eq!(scene.patterns[2][1], [7, 9, 13, 11, 6, 7, 11, 13][i]);
+        assert_eq!(scene.patterns[3][1], 16);
+        let slot = &scene.settings.synth_slots[1];
+        assert!(slot.enabled && !slot.patch.mono);
+        assert_eq!(usize::from(slot.preset), ALLOY_START + [0, 1, 2, 3, 7, 5, 6, 4][i]);
+        assert!(slot.step(0).notes.iter().all(|n| *n != 0));
+        let kits = &scene.settings.kits;
+        assert_eq!(kits[1].impact, 88);
+        assert!(kits.iter().all(|k| k.lanes[1].delay_send == 0));
+        assert!(kits[0].lanes.iter().any(|lane| lane.delay_send > 0));
+        if i == 0 {
+            assert_eq!(kits[1].lanes[8].delay_send, 99);
+            assert_eq!(slot.step(0).notes, [50, 57, 60, 65]);
+        }
+        app.scene_midi(&format!("scene.{}", i + 1), 1.0);
+        app.scene_midi("scene.recall", 1.0);
+        app.flush_studio_settings();
+        check_comp(&mut app, &mut audio, 1, true);
+        let state = &audio.current_mut().frame.studio.as_ref().unwrap().settings;
+        assert_eq!(state.synth_slots[1].preset, slot.preset);
+        assert!(state.kits == *kits);
     }
 }

@@ -936,6 +936,7 @@ impl Link {
         let s = *self.player.snapshot();
         panel.studio_meters = s.studio_meters;
         panel.synth_modulation = s.synth_modulation;
+        panel.synth_notes = s.synth_notes;
         panel.sampler_playheads = s.sampler_playheads;
         self.refresh_tracks();
         // the meters and the running lights follow every call

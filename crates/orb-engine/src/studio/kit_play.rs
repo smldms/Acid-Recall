@@ -101,9 +101,14 @@ pub(crate) struct Rack {
     tracks: Box<[Track]>,
     machine: usize,
     other_bank: iron::Bank,
+    impact: super::impact::Impact,
     // Sidechain and modulation follow the delayed audio block, including flams.
     events: [[u8; 12]; EVENT_SLOTS],
     clock: usize,
+    /// Sum of the individual post-voice taps, before the shared strip inserts.
+    send: Option<Block>,
+    levels: [f32; 12],
+    previous: Option<[f32; 12]>,
 }
 
 impl Rack {
@@ -113,8 +118,12 @@ impl Rack {
             tracks: (0..12).map(|_| Track::default()).collect(),
             machine,
             other_bank: iron::Bank::new(1 - machine),
+            impact: Default::default(),
             events: [[0; 12]; EVENT_SLOTS],
             clock: 0,
+            send: None,
+            levels: [0.0; 12],
+            previous: None,
         }
     }
 
@@ -155,7 +164,10 @@ impl Rack {
         for track in &mut self.tracks[1..] {
             track.silence();
         }
+        self.impact = Default::default();
         self.events.fill([0; 12]);
+        self.send = None;
+        self.previous = None;
     }
 
     pub fn advance(&mut self, triggers: &mut [u64; 12], kicks: &mut u64) {
@@ -221,6 +233,14 @@ impl Rack {
             _ => None,
         };
         track.alternate = sample.is_some();
+        if i == 1 {
+            let amount = self.kit.as_ref().map_or(0, |k| k.impact);
+            if track.alternate || !kick {
+                self.impact = Default::default();
+            } else {
+                self.impact.hit(self.machine, amount);
+            }
+        }
         if track.alternate {
             track.shot.trigger(sample, gain, 1.0, 0);
             track.shot.v.tune(track.ratio);
@@ -244,8 +264,51 @@ impl Rack {
         (f64::from(original) * self.ratio(i)).round() as u32
     }
 
-    pub fn mix(&mut self, i: usize, out: &mut Block, render: impl FnMut(&mut Block)) {
+    pub fn begin_block(&mut self, curve: &crate::tables::LevelCurve) {
+        self.send = None;
+        if let Some(kit) = &self.kit {
+            if let Some(prev) = &mut self.previous {
+                *prev = self.levels;
+            }
+            self.levels = std::array::from_fn(|i| curve[kit.lanes[i].delay_send.min(127) as usize]);
+            // On the first block, even a one-sample hit gets the full requested amount.
+            self.previous.get_or_insert(self.levels);
+        }
+    }
+
+    pub fn delay_stem(&self) -> Option<&Block> {
+        self.send.as_ref()
+    }
+
+    pub fn mix(&mut self, i: usize, out: &mut Block, mut render: impl FnMut(&mut Block)) {
+        // BD is always first on an empty bus. Track::mix only invokes this
+        // closure for a native voice, before timing, decay and the delay tap.
+        let render = |block: &mut Block| {
+            render(block);
+            if i == 1 {
+                self.impact.process(block);
+            }
+        };
+        let Some(previous) = &self.previous else {
+            self.tracks[i].mix(out, render);
+            return;
+        };
+        let (from, to) = (previous[i], self.levels[i]);
+        if from == 0.0 && to == 0.0 {
+            self.tracks[i].mix(out, render);
+            return;
+        }
+
+        // Snapshot the accumulating bus so the dry render keeps its exact native summation
+        // order. Only this instrument's contribution reaches the tap, after its pitch, decay
+        // and timing controls. Ramp knob moves over one block without smearing new projects.
+        let before = *out;
         self.tracks[i].mix(out, render);
+        let tap = self.send.get_or_insert([0.0; BLOCK]);
+        let step = (to - from) / BLOCK as f32;
+        for j in 0..BLOCK {
+            tap[j] += (out[j] - before[j]) * (from + step * (j + 1) as f32);
+        }
     }
 }
 
@@ -292,6 +355,36 @@ mod tests {
             },
         );
         bus
+    }
+
+    #[test]
+    fn impact_only_voices_the_native_kick_and_clears_on_stop() {
+        let tables = Tables::new();
+        let pcm = Arc::new(Sample::from_audio(&[16_000, -4000, 8000, 0]));
+        for device in &mut machines() {
+            let d = device.as_mut();
+            let mut kit = Arc::new(kit::Kit::default());
+            for (col, native) in [(1, true), (2, true), (1, false)] {
+                let k = Arc::make_mut(&mut kit);
+                k.impact = 0;
+                if !native {
+                    k.lanes[1].import("already voiced".into(), pcm.clone());
+                }
+                fire(d, &kit, col);
+                let bypassed = block(d, &tables);
+                Arc::make_mut(&mut kit).impact = 88;
+                fire(d, &kit, col);
+                let voiced = block(d, &tables);
+                if col == 1 && native {
+                    assert!(voiced[1].abs() > 1.5 * bypassed[1].abs());
+                    assert_eq!(*d.kick_stem().unwrap(), voiced);
+                } else {
+                    assert_eq!(bypassed, voiced);
+                }
+                d.stop();
+                assert_eq!(block(d, &tables), [0.0; BLOCK]);
+            }
+        }
     }
 
     #[test]
@@ -359,6 +452,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_tr_voice_and_import_can_feed_the_shared_delay_after_timing() {
+        let tables = Tables::new();
+        let pcm = Arc::new(Sample::from_audio(&[18_000, -3000, 8000, 0]));
+        for device in &mut machines() {
+            let d = device.as_mut();
+            for col in 1..12 {
+                for imported in [false, true] {
+                    let mut kit = Arc::new(kit::Kit::default());
+                    let lane = &mut Arc::make_mut(&mut kit).lanes[col];
+                    if imported {
+                        lane.import("short".into(), pcm.clone());
+                    }
+                    lane.delay_ms = 1;
+                    lane.decay = 81;
+                    lane.delay_send = 127;
+                    fire(d, &kit, col);
+                    let direct = block(d, &tables);
+                    assert!(direct[..44].iter().all(|v| *v == 0.0));
+                    assert!(direct[44..].iter().any(|v| *v != 0.0));
+                    assert_eq!(d.drum_delay_stem().unwrap(), &direct);
+                    Arc::make_mut(&mut kit).lanes[col].delay_send = 0;
+                    fire(d, &kit, col);
+                    assert_eq!(block(d, &tables), direct);
+                    assert!(d.drum_delay_stem().is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn old_timing_is_not_an_echo_and_new_sends_are_bounded() {
+        let mut lane: kit::Lane = serde_json::from_str(r#"{"delay_ms":18}"#).unwrap();
+        assert_eq!((lane.delay_ms, lane.delay_send), (18, 0));
+        lane.delay_send = 127;
+        lane.validate().unwrap();
+        let saved = serde_json::to_string(&lane).unwrap();
+        assert_eq!(serde_json::from_str::<kit::Lane>(&saved).unwrap(), lane);
+        lane.delay_send = 128;
+        assert!(lane.validate().is_err());
     }
 
     #[test]

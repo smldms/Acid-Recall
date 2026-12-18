@@ -36,55 +36,6 @@ fn surface(ui: &mut Ui, rect: Rect, id: &str, draw: impl FnOnce(&mut Ui)) {
     );
 }
 
-fn float_knob(
-    ui: &mut Ui,
-    value: &mut f64,
-    range: std::ops::RangeInclusive<f64>,
-    label: &str,
-    id: &str,
-) {
-    let (lo, hi) = (*range.start(), *range.end());
-    ui.vertical(|ui| {
-        let width = (ui.available_width() / 3.0).clamp(32.0, 52.0);
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(width, width + 34.0), Sense::click_and_drag());
-        let response = response.midi_menu(ui, id);
-        if response.dragged_by(egui::PointerButton::Primary) {
-            let delta = ui.input(|i| -i.pointer.delta().y);
-            let fine = ui.input(|i| if i.modifiers.shift { 0.1 } else { 1.0 });
-            *value = (*value + f64::from(delta * fine) * (hi - lo) / 160.0).clamp(lo, hi);
-        }
-        let center = rect.center_top() + Vec2::new(0.0, width * 0.5);
-        let radius = width * 0.34;
-        ui.painter()
-            .circle_filled(center, radius, Color32::from_gray(23));
-        ui.painter()
-            .circle_stroke(center, radius, Stroke::new(2.0, Color32::from_gray(83)));
-        let angle = -std::f32::consts::PI * 1.25
-            + ((*value - lo) / (hi - lo)) as f32 * std::f32::consts::PI * 1.5;
-        let tip = center + Vec2::angled(angle) * radius * 0.82;
-        ui.painter()
-            .line_segment([center, tip], Stroke::new(2.0, ACID));
-        ui.painter().text(
-            rect.center_bottom() - Vec2::new(0.0, 20.0),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(10.5),
-            Color32::from_gray(200),
-        );
-        ui.painter().text(
-            rect.center_bottom() - Vec2::new(0.0, 2.0),
-            Align2::CENTER_BOTTOM,
-            format!("{:.2}", *value),
-            FontId::monospace(9.5),
-            Color32::GRAY,
-        );
-        response.on_hover_text(format!(
-            "{label}: drag vertically; Shift for fine adjustment"
-        ));
-    });
-}
-
 fn compact_knob(
     ui: &mut Ui,
     value: &mut f64,
@@ -137,8 +88,8 @@ fn compact_knob(
         rect.center_top() + Vec2::new(0.0, 33.0),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(9.0),
-        Color32::LIGHT_GRAY,
+        FontId::proportional(10.0),
+        Color32::from_gray(226),
     );
     let text = if integer {
         format!("{value:.0}")
@@ -976,230 +927,316 @@ impl App {
         }
     }
 
+    /// One shared effects rail. A bypass, its name and its editor have
+    /// separate hit targets so looking at a processor never changes the mix.
     pub(crate) fn graphite_fx(&mut self, ui: &mut Ui, rect: Rect) {
+        use crate::graphite_rack::FX;
+        use egui::{pos2, vec2};
+        const SECTIONS: [&str; 5] = ["studio", "delay", "dist", "pcf", "comp"];
+        const TITLES: [&str; 5] = ["SPACE", "DELAY", "DISTORTION", "PCF", "COMPRESSOR"];
         let before = self.studio.reverb_controls();
-        let width = rect.width();
-        let gap = 7.0;
-        let heights = [0.23, 0.18, 0.14, 0.14, 0.14, 0.17];
-        let mut top = rect.top();
-        for (i, fraction) in heights.into_iter().enumerate() {
-            let card = Rect::from_min_size(
-                egui::pos2(rect.left(), top),
-                Vec2::new(width, rect.height() * fraction - gap),
+        let selection = ui.make_persistent_id("fx-detail");
+        let selected = ui.data(|d| d.get_temp::<usize>(selection)).unwrap_or(1);
+        let gap = 5.;
+        let height = rect.height();
+        let mut header_h = (height * 0.091).clamp(27., 48.);
+        let detail = [146., 87., 72., 72., 72.];
+        let mut budget = height - 4. * gap - 5. * header_h;
+        let mut expanded = [false; 5];
+        for i in [selected, 1, 0, 2, 3, 4] {
+            if !expanded[i] && budget >= detail[i] {
+                expanded[i] = true;
+                budget -= detail[i];
+            }
+        }
+        header_h += (budget / 5.).min(12.);
+        let mut y = rect.top();
+        let mut deck = [Rect::NOTHING; 5];
+        for (i, card) in deck.iter_mut().enumerate() {
+            let h = header_h + if expanded[i] { detail[i] } else { 0. };
+            *card = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), h));
+            y += h + gap;
+        }
+        for (i, &card) in deck.iter().enumerate() {
+            let section = SECTIONS[i];
+            let title = TITLES[i];
+            let key = if i == 0 {
+                "studio.enabled".into()
+            } else {
+                format!("{section}.on")
+            };
+            let on = if i == 0 {
+                self.studio.settings.enabled
+            } else {
+                self.panel.toggle_on(&key)
+            };
+            let mut strip = card;
+            strip.set_height(header_h);
+            let cy = strip.center().y;
+            let p = ui.painter().clone();
+            p.rect_filled(card, 4., Color32::from_rgb(23, 31, 39));
+            p.rect_filled(
+                strip,
+                4.,
+                if expanded[i] {
+                    Color32::from_rgb(37, 56, 68)
+                } else {
+                    Color32::from_rgb(30, 40, 50)
+                },
             );
-            top = card.bottom() + gap;
-            surface(ui, card, &format!("graphite-fx-{i}"), |ui| match i {
-                0 => {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(self.studio.settings.enabled, "SPACE")
-                            .midi_menu(ui, "studio.enabled")
-                            .clicked()
-                        {
-                            self.studio.settings.enabled = !self.studio.settings.enabled;
-                        }
-                        ui.small("CONVOLUTION");
-                        if ui.small_button("...").clicked() {
-                            self.studio.reverb_open = true;
-                        }
-                    });
-                    ui.label(&self.studio.ir_name);
-                    ui.columns(2, |columns| {
-                        let s = &mut self.studio.settings;
-                        compact_knob(
-                            &mut columns[0],
-                            &mut s.return_gain,
-                            0.0..=1.0,
-                            "RETURN",
-                            "studio.return",
-                            false,
-                        );
-                        compact_knob(
-                            &mut columns[1],
-                            &mut s.predelay_ms,
-                            0.0..=200.0,
-                            "PREDELAY",
-                            "studio.predelay",
-                            false,
-                        );
-                        compact_knob(
-                            &mut columns[0],
-                            &mut s.width,
-                            0.0..=2.0,
-                            "WIDTH",
-                            "studio.width",
-                            false,
-                        );
-                        compact_knob(
-                            &mut columns[1],
-                            &mut s.low_cut,
-                            20.0..=2000.0,
-                            "LOW CUT",
-                            "studio.low_cut",
-                            false,
-                        );
-                        compact_knob(
-                            &mut columns[0],
-                            &mut s.high_cut,
-                            2000.0..=20000.0,
-                            "HIGH CUT",
-                            "studio.high_cut",
-                            false,
-                        );
-                        if columns[1].small_button("IR / SENDS").clicked() {
-                            self.studio.reverb_open = true;
-                        }
-                    });
+            p.rect_stroke(
+                card,
+                4.,
+                Stroke::new(
+                    1.,
+                    if i == selected {
+                        FX
+                    } else {
+                        Color32::from_rgb(59, 81, 93)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            let h = (header_h - 8.).min(27.);
+            let left = Rect::from_center_size(pos2(strip.left() + 25., cy), vec2(38., h));
+            let right = Rect::from_center_size(pos2(strip.right() - 26., cy), vec2(40., h));
+            let middle = Rect::from_min_max(
+                pos2(left.right() + 3., strip.top()),
+                pos2(right.left() - 3., strip.bottom()),
+            );
+            let bypass = ui
+                .interact(left, ui.make_persistent_id(("fx-on", i)), Sense::click())
+                .midi_menu(ui, &key)
+                .on_hover_text(format!("{title} on / bypass"));
+            if bypass.clicked() {
+                if i == 0 {
+                    self.studio.settings.enabled = !on;
+                } else {
+                    self.panel.press(&key, 0.);
                 }
-                1..=4 => {
-                    let (section, title, parameters): (&str, &str, &[(&str, &str)]) = match i {
-                        1 => ("delay", "DELAY", &[("pan", "PAN"), ("feedback", "FDBK")]),
-                        2 => ("dist", "DIST", &[("amount", "AMOUNT"), ("shape", "SHAPE")]),
-                        3 => (
-                            "pcf",
-                            "PCF",
-                            &[("freq", "FREQ"), ("q", "Q"), ("amt", "AMOUNT")],
-                        ),
-                        _ => (
-                            "comp",
-                            "COMP",
-                            &[("threshold", "THRESH"), ("ratio", "RATIO")],
-                        ),
-                    };
-                    ui.horizontal(|ui| {
-                        let id = format!("{section}.on");
-                        if ui
-                            .selectable_label(self.panel.toggle_on(&id), title)
-                            .midi_menu(ui, &id)
-                            .clicked()
-                        {
-                            self.panel.press(&id, 0.0);
-                        }
-                        if section == "dist" {
-                            self.drive_picker(ui, true);
-                        }
-                        if ui.small_button("EDIT").clicked() {
-                            self.studio.fx = Some(section.into());
-                        }
-                    });
-                    if section == "delay" {
-                        delay_timing(ui, &mut self.panel);
-                    }
-                    ui.horizontal(|ui| {
-                        for &(name, label) in parameters {
-                            let id = format!("{section}.{name}");
-                            let label = if id == "dist.shape" { self.drive_shape_label() } else { label };
-                            if self.panel.value(&id).is_none() {
-                                continue;
-                            }
-                            let old = self.panel.knob(&id);
-                            let mut value = f64::from(old) / 1000.0;
-                            ui.push_id(&id, |ui| {
-                                if section == "delay" {
-                                    compact_knob(ui, &mut value, 0.0..=1.0, label, &id, false);
-                                } else {
-                                    float_knob(ui, &mut value, 0.0..=1.0, label, &id);
-                                }
-                            });
-                            let next = (value * 1000.0).round() as i32;
-                            if next != old {
-                                self.panel.set_knob(&id, next);
-                            }
-                        }
-                    });
+            }
+            p.rect_filled(
+                left,
+                3.,
+                if on {
+                    FX
+                } else {
+                    Color32::from_rgb(16, 23, 29)
+                },
+            );
+            p.text(
+                left.center(),
+                Align2::CENTER_CENTER,
+                if on { "ON" } else { "OFF" },
+                FontId::proportional(11.),
+                if on {
+                    Color32::BLACK
+                } else {
+                    Color32::LIGHT_GRAY
+                },
+            );
+            let select = ui
+                .interact(
+                    middle,
+                    ui.make_persistent_id(("fx-select", i)),
+                    Sense::click(),
+                )
+                .on_hover_text(format!("Show {title} controls"));
+            if select.clicked() {
+                ui.data_mut(|d| d.insert_temp(selection, i));
+            }
+            let size = (middle.width() / 8.6).clamp(9., 14.);
+            let x = middle.left() + 6.;
+            p.text(
+                pos2(x, cy),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(size),
+                if select.hovered() || expanded[i] {
+                    FX
+                } else {
+                    Color32::WHITE
+                },
+            );
+            if (i != 2 || !expanded[i])
+                && (middle.width() > 140. || (i != 2 && middle.width() > 117.))
+            {
+                let info = match i {
+                    0 => "IR",
+                    1 if self.panel.switch_position("delay.triplet") == 0 => "TRIPLET",
+                    1 => "STRAIGHT",
+                    2 => ["SOFT", "PLUS", "RAT"][self.studio.settings.drive_model.min(2) as usize],
+                    3 => "FILTER",
+                    _ => "",
+                };
+                p.text(
+                    middle.right_center() - vec2(4., 0.),
+                    Align2::RIGHT_CENTER,
+                    info,
+                    FontId::monospace(10.),
+                    Color32::from_rgb(164, 192, 207),
+                );
+            }
+            let edit = ui.interact(right, ui.make_persistent_id(("fx-edit", i)), Sense::click());
+            if edit.clicked() {
+                if i == 0 {
+                    self.studio.reverb_open = true;
+                } else {
+                    self.studio.fx = Some(section.into());
                 }
-                _ => {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(ACID, "MASTER");
-                        let on = self.panel.toggle_on("master.comp");
-                        let comp = ui.add(egui::Button::new("COMP").selected(on));
-                        self.master_comp_action(ui, comp);
-                        let on = self.master_limiter_enabled();
-                        let limit = ui.add(egui::Button::new("LIMIT").selected(on));
-                        self.master_limiter_action(limit);
-                    });
-                    let mut level = self.panel.fader("master.fader");
-                    if ui
-                        .add(crate::midi::slider(ui, &mut level, 0..=999).text("LEVEL"))
-                        .midi_menu(ui, "master.fader")
-                        .changed()
-                    {
-                        self.panel.set_fader("master.fader", level);
-                    }
-                    for (c, name) in ["L", "R"].into_iter().enumerate() {
-                        let reading = self.panel.studio_meters[6 + c];
-                        if reading.hold > 0.0001 || reading.clip {
-                            ui.ctx().request_repaint_after(crate::app::METER_FRAME);
-                        }
-                        let db = crate::graphite_rack::meter_db(reading.peak);
-                        let held = crate::graphite_rack::meter_db(reading.hold);
-                        ui.horizontal(|ui| {
-                            ui.small(name);
-                            ui.colored_label(
-                                crate::graphite_rack::meter_color(held),
-                                if reading.clip {
-                                    format!("CLIP {held:+.1} dBFS")
-                                } else if held <= -90.0 {
-                                    "−∞ dBFS".into()
-                                } else {
-                                    format!("{held:+.1} dBFS")
-                                },
-                            );
-                        });
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 10.0),
-                            egui::Sense::hover(),
-                        );
-                        for segment in 0..30 {
-                            let threshold = -58.0 + segment as f32 * 2.0;
-                            let x = rect.left() + segment as f32 * rect.width() / 30.0;
-                            let led = Rect::from_min_size(
-                                egui::pos2(x, rect.top()),
-                                egui::vec2((rect.width() / 30.0 - 1.0).max(1.0), rect.height()),
-                            );
-                            let lit = db >= threshold || (segment == 29 && reading.clip);
-                            ui.painter().rect_filled(
-                                led,
-                                0.0,
-                                if lit {
-                                    crate::graphite_rack::meter_color(threshold)
-                                } else {
-                                    Color32::from_gray(45)
-                                },
-                            );
-                        }
-                        let x = rect.left() + ((held + 60.0) / 60.0).clamp(0.0, 1.0) * rect.width();
-                        if held > -60.0 {
-                            ui.painter().line_segment(
-                                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                                egui::Stroke::new(1.0, Color32::WHITE),
-                            );
-                        }
-                    }
-                    let (scale, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 12.0),
-                        egui::Sense::hover(),
+            }
+            p.rect_filled(
+                right,
+                3.,
+                if edit.hovered() {
+                    Color32::from_gray(85)
+                } else {
+                    Color32::from_rgb(47, 68, 82)
+                },
+            );
+            p.text(
+                right.center(),
+                Align2::CENTER_CENTER,
+                "EDIT",
+                FontId::proportional(11.),
+                Color32::WHITE,
+            );
+            if !expanded[i] {
+                continue;
+            }
+            let zone = Rect::from_min_max(
+                pos2(card.left() + 5., strip.bottom() + 4.),
+                card.max - vec2(5., 3.),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("fx-knobs", i))
+                    .max_rect(zone),
+            );
+            let ui = &mut child;
+            ui.set_clip_rect(ui.clip_rect().intersect(zone));
+            ui.spacing_mut().item_spacing = vec2(4., 3.);
+            ui.style_mut().override_font_id = Some(FontId::proportional(11.5));
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(50, 84, 104);
+            ui.visuals_mut().selection.stroke = Stroke::new(1., FX);
+            if i == 0 {
+                let label = self
+                    .studio
+                    .ir_name
+                    .chars()
+                    .take(((zone.width() - 8.) / 6.5) as usize)
+                    .collect::<String>();
+                ui.label(label).on_hover_text(&self.studio.ir_name);
+                let s = &mut self.studio.settings;
+                let width = zone.width() / 3.;
+                for (j, (value, range, label, id)) in [
+                    (&mut s.return_gain, 0.0..=1.0, "RETURN", "studio.return"),
+                    (
+                        &mut s.predelay_ms,
+                        0.0..=200.0,
+                        "PREDELAY",
+                        "studio.predelay",
+                    ),
+                    (&mut s.width, 0.0..=2.0, "WIDTH", "studio.width"),
+                    (&mut s.low_cut, 20.0..=2000.0, "LOW CUT", "studio.low_cut"),
+                    (
+                        &mut s.high_cut,
+                        2000.0..=20000.0,
+                        "HIGH CUT",
+                        "studio.high_cut",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let pos = pos2(
+                        zone.left() + (j % 3) as f32 * width + width * 0.5 - 29.,
+                        zone.top() + 18. + (j / 3) as f32 * 59.,
                     );
-                    for db in [-60, -36, -24, -12, -6, 0] {
-                        let x = scale.left() + (db + 60) as f32 / 60.0 * scale.width();
-                        let align = if db == -60 {
-                            Align2::LEFT_TOP
-                        } else if db == 0 {
-                            Align2::RIGHT_TOP
-                        } else {
-                            Align2::CENTER_TOP
-                        };
-                        ui.painter().text(
-                            egui::pos2(x, scale.top()),
-                            align,
-                            db.to_string(),
-                            FontId::monospace(9.0),
-                            Color32::from_gray(150),
-                        );
-                    }
-                    ui.small("Output peaks / hold 1 s / CLIP 3 s");
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt(id)
+                            .max_rect(Rect::from_min_size(pos, vec2(58., 52.))),
+                        |ui| {
+                            compact_knob(ui, value, range, label, id, false);
+                        },
+                    );
                 }
-            });
+                let rect = Rect::from_center_size(
+                    pos2(zone.right() - width * 0.5, zone.top() + 100.),
+                    vec2(width - 5., 25.),
+                );
+                if ui.put(rect, egui::Button::new("SENDS")).clicked() {
+                    self.studio.reverb_open = true;
+                }
+            } else {
+                let params: &[(&str, &str)] = match i {
+                    1 => &[("steps", "STEPS"), ("pan", "PAN"), ("feedback", "FDBK")],
+                    2 => &[("amount", "AMOUNT"), ("shape", self.drive_shape_label())],
+                    3 => &[("freq", "FREQ"), ("q", "Q"), ("amt", "AMOUNT")],
+                    _ => &[("threshold", "THRESH"), ("ratio", "RATIO")],
+                };
+                let n = if i == 2 { 3 } else { params.len() };
+                let width = zone.width() / n as f32;
+                for (j, &(key, label)) in params.iter().enumerate() {
+                    let id = format!("{section}.{key}");
+                    let pos = pos2(
+                        zone.left() + (j as f32 + 0.5) * width - 29.,
+                        zone.top() + if i == 1 { 0. } else { 5. },
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt(&id)
+                            .max_rect(Rect::from_min_size(pos, vec2(58., 52.))),
+                        |ui| {
+                            if key == "steps" {
+                                let mut value =
+                                    f64::from(self.panel.display("delay.steps").unwrap_or(3));
+                                if compact_knob(ui, &mut value, 1.0..=32.0, label, &id, true)
+                                    .changed()
+                                {
+                                    self.panel.set_delay_steps(value as i32);
+                                }
+                            } else {
+                                let mut value = f64::from(self.panel.knob(&id)) / 1000.;
+                                if compact_knob(ui, &mut value, 0.0..=1.0, label, &id, false)
+                                    .changed()
+                                {
+                                    self.panel.set_knob(&id, (value * 1000.).round() as i32);
+                                }
+                            }
+                        },
+                    );
+                }
+                if i == 1 {
+                    for (j, label) in ["TRIPLET", "STRAIGHT"].into_iter().enumerate() {
+                        let tab = Rect::from_min_size(
+                            pos2(
+                                zone.left() + (1 - j) as f32 * zone.width() * 0.5,
+                                zone.bottom() - 22.,
+                            ),
+                            vec2(zone.width() * 0.5 - 3., 21.),
+                        );
+                        let active = self.panel.switch_position("delay.triplet") == j as u8;
+                        if ui
+                            .put(tab, egui::Button::new(label).selected(active))
+                            .midi_menu(ui, "delay.triplet")
+                            .clicked()
+                        {
+                            self.panel.set_switch("delay.triplet", j as u8);
+                        }
+                    }
+                }
+                if i == 2 {
+                    let box_rect = Rect::from_min_size(
+                        zone.right_center() - vec2(width * 0.8, 10.),
+                        vec2(width * 0.8, 20.),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(box_rect), |ui| {
+                        self.drive_picker(ui, true)
+                    });
+                }
+            }
         }
         if self.studio.reverb_controls() != before {
             self.studio.changed();

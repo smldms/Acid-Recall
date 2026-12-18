@@ -1,6 +1,6 @@
 //! Step selection, voicing construction and manual polyphonic note entry.
 use super::{egui, App, Ui, ACID};
-use super::acid_synth::{RATES, phrase_length_picker, pitch_name};
+use super::acid_synth::{RATES, phrase_length_picker, pitch_name, symbol};
 
 const CHORDS: &[(&str, &[i16])] = &[
     ("Major", &[0, 4, 7]), ("Minor", &[0, 3, 7]),
@@ -14,6 +14,21 @@ const CHORDS: &[(&str, &[i16])] = &[
     ("Quartal", &[0, 5, 10, 15]), ("Power fifth", &[0, 7]),
 ];
 
+// Pitch-class equality keeps the same name when voices are doubled at octaves.
+// Search qualities before roots so, e.g., Dm7/F has the same label as Dm7.
+pub(super) fn identify(notes: [u8; 4]) -> Option<(u8, usize)> {
+    let mask = notes.iter().filter(|&&n| n != 0).fold(0u16, |m, n| m | 1 << (n % 12));
+    if mask.count_ones() < 2 { return None; }
+    for (quality, &(_, intervals)) in CHORDS.iter().enumerate() {
+        if mask.count_ones() as usize != intervals.len() { continue; }
+        for root in notes.into_iter().filter(|&n| n != 0) {
+            let pcs = intervals.iter().fold(0u16, |m, i| m | 1 << ((i16::from(root) + i) % 12));
+            if mask == pcs { return Some((root, quality)); }
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, Default)]
 enum Spread { #[default] Close, Open, Drop2 }
 
@@ -26,6 +41,37 @@ struct Builder { root: u8, quality: usize, inversion: usize, spread: usize, octa
 
 impl Default for Builder {
     fn default() -> Self { Self { root: 48, quality: 1, inversion: 0, spread: 0, octave: 4 } }
+}
+
+impl Builder {
+    /// Follow the selected step without rewriting it, including custom octave doublings.
+    fn follow(&mut self, notes: [u8; 4]) {
+        let Some(first) = notes.into_iter().find(|&n| n != 0) else { return };
+        self.octave = (first / 12).min(9);
+        let Some((root, quality)) = identify(notes) else {
+            self.root = first;
+            return;
+        };
+        let intervals = CHORDS[quality].1;
+        self.quality = quality;
+        self.root = root;
+        self.inversion = 0;
+        self.spread = 0;
+        for shift in [0, -12, 12, -24] {
+            let key = i16::from(root) + shift;
+            if !(1..=127).contains(&key) { continue; }
+            for inversion in 0..intervals.len() {
+                for (i, &(_, spread)) in SPREADS.iter().enumerate() {
+                    if voicing(key as u8, intervals, inversion, spread) == Some(notes) {
+                        self.root = key as u8;
+                        self.inversion = inversion;
+                        self.spread = i;
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn voicing(root: u8, intervals: &[i16], inversion: usize, spread: Spread) -> Option<[u8; 4]> {
@@ -73,7 +119,7 @@ fn combo(ui: &mut Ui, id: &str, selected: &mut usize, labels: impl Iterator<Item
 }
 
 /// White keys receive the full height, with shorter black keys above them.
-fn keyboard(ui: &mut Ui, octave: u8, notes: &mut [u8; 4]) -> bool {
+fn keyboard(ui: &mut Ui, octave: u8, notes: &mut [u8; 4], accent: egui::Color32) -> bool {
     let (area, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 74.0), egui::Sense::click());
     let key_width = area.width() / 14.0;
     let pointer = response.interact_pointer_pos();
@@ -93,7 +139,7 @@ fn keyboard(ui: &mut Ui, octave: u8, notes: &mut [u8; 4]) -> bool {
             );
             let available = (1..=127).contains(&pitch);
             let active = available && notes.contains(&pitch);
-            let fill = if !available { egui::Color32::from_gray(62) } else if active { ACID } else if black { egui::Color32::from_gray(46) } else { egui::Color32::from_gray(194) };
+            let fill = if !available { egui::Color32::from_gray(62) } else if active { accent } else if black { egui::Color32::from_gray(46) } else { egui::Color32::from_gray(194) };
             ui.painter().rect_filled(key, 2.0, fill);
             if available && (pitch % 12 == 0 || active) {
                 let ink = if black && !active { egui::Color32::WHITE } else { egui::Color32::BLACK };
@@ -121,9 +167,48 @@ impl App {
         let mut generate_tbs = false;
         let mut generate_pad = false;
         let notice = id.with(("sustained-pad", row));
-        egui::Window::new(format!("AcidSynth {} / Chord", ["A", "B"][row]))
+        egui::Window::new(format!("ACID SYNTH {}    /    CHORD LAB", ["A", "B"][row]))
             .id(egui::Id::unique(("chord-window", row))).open(&mut open).vscroll(true)
-            .default_width(520.0).min_width(350.0).show(ui.ctx(), |ui| {
+            .default_size(egui::vec2(566.0, 508.0)).min_width(350.0)
+            .default_pos(ui.ctx().content_rect().center() - egui::vec2(283., 254.)).show(ui.ctx(), |ui| {
+                let ink = super::SYN[row];
+                ui.visuals_mut().selection.bg_fill = ink.gamma_multiply(0.35);
+                ui.visuals_mut().override_text_color = Some(super::INK);
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("VOICE").monospace().strong().color(ink));
+                    changed |= ui.selectable_value(&mut slot.patch.mono, false, "POLY")
+                        .on_hover_text("Play up to four notes per step. Held steps can overlap.").changed();
+                    changed |= ui.selectable_value(&mut slot.patch.mono, true, "MONO")
+                        .on_hover_text("Keep all notes in the step, play the first one only.").changed();
+                    if !slot.enabled {
+                        if ui.button("Enable synth").clicked() {
+                            slot.set_synth_active(true);
+                            changed = true;
+                        }
+                    } else if !slot.sequence_enabled && ui.button("Keys only · Enable sequence").clicked() {
+                        slot.sequence_enabled = true;
+                        changed = true;
+                    }
+                    if slot.patch.mono {
+                        ui.colored_label(super::TR_808, "Only the first note plays");
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("HELD ").monospace().strong().color(ink));
+                    let mut held = self.panel.synth_notes[row];
+                    held.sort_unstable();
+                    if !slot.enabled {
+                        ui.weak("Synth off");
+                    } else if held.iter().all(|&n| n == 0) {
+                        ui.weak("No keys held");
+                    } else {
+                        for note in held.into_iter().filter(|&n| n != 0) {
+                            ui.label(egui::RichText::new(pitch_name(note)).monospace().strong().color(ink));
+                        }
+                    }
+                }).response.on_hover_text("Held MIDI notes from the synth engine, before the mixer.");
+                ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Phrase");
                     changed |= phrase_length_picker(ui, slot, 76.0);
@@ -167,23 +252,36 @@ impl App {
                     ui.label(format!("Step {} / {}", index + 1, total));
                 });
                 index = (page * 16 + index % 16).min(total - 1);
-                let playhead = self.panel.transport.playing.then(|| {
+                let playhead = (slot.enabled && slot.sequence_enabled && self.panel.transport.playing).then(|| {
                     self.panel.transport.position.max(0) as usize / usize::from(slot.ticks_per_step()) % total
                 });
+                let size = egui::vec2(((ui.available_width() - 24.) / 8.).floor(), 36.);
                 egui::Grid::new(("chord-grid", row)).num_columns(8).spacing([3.0, 3.0]).show(ui, |ui| {
                     for i in page * 16..((page + 1) * 16).min(total) {
                         let notes = slot.step(i).notes;
-                        let root = notes.iter().copied().find(|&n| n != 0);
-                        let label = format!("{:02}\n{}", i + 1, root.map(pitch_name).unwrap_or_else(|| "·".into()));
-                        let text = if playhead == Some(i) { egui::RichText::new(label).color(ACID) } else { label.into() };
-                        if ui.selectable_label(i == index, text).on_hover_text(pitches(&notes)).clicked() { index = i; }
+                        let label = format!("{:02}\n{}", i + 1, symbol(notes));
+                        let color = if i == index { egui::Color32::BLACK }
+                            else if notes == [0; 4] { super::DIM } else { ink };
+                        let fill = if i == index { ink } else { egui::Color32::from_gray(38) };
+                        let button = egui::Button::new(egui::RichText::new(label).color(color))
+                            .fill(fill).stroke(if playhead == Some(i) {
+                                egui::Stroke::new(2., ACID)
+                            } else { egui::Stroke::NONE });
+                        if ui.add_sized(size, button).on_hover_text(pitches(&notes)).clicked() { index = i; }
                         if i % 8 == 7 { ui.end_row(); }
                     }
                 });
                 let original = slot.step(index);
                 let mut step = original;
+                let follow_id = builder_id.with("selection");
+                let selection = (index, original.notes);
+                if ui.data(|d| d.get_temp::<(usize, [u8; 4])>(follow_id)) != Some(selection) {
+                    builder.follow(original.notes);
+                    ui.data_mut(|d| d.insert_temp(follow_id, selection));
+                }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("BUILD").monospace().strong().color(ink));
                     ui.label("Root");
                     ui.add(egui::DragValue::new(&mut builder.root).range(1..=127)
                         .custom_formatter(|v, _| pitch_name(v as u8)).custom_parser(super::acid_synth::parse_pitch));
@@ -200,13 +298,14 @@ impl App {
                         audition = Some(notes);
                         builder.octave = (notes[0] / 12).min(9);
                     }
-                    if ui.add_enabled(chord.is_some(), egui::Button::new("Preview")).clicked() { audition = chord; }
+                    if ui.add_enabled(slot.enabled && chord.is_some(), egui::Button::new("Preview")).clicked() { audition = chord; }
                     ui.label(chord.as_ref().map(pitches).unwrap_or_else(|| "Outside MIDI range".into()));
                 });
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(format!("Step {:02}   {}", index + 1, pitches(&step.notes)));
-                    if ui.add_enabled(step.notes.iter().any(|n| *n != 0), egui::Button::new("Play")).clicked() { audition = Some(step.notes); }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("STEP {:02}", index + 1)).monospace().strong().color(ink));
+                    ui.strong(format!("{}    {}", symbol(step.notes), pitches(&step.notes)));
+                    if ui.add_enabled(slot.enabled && step.notes.iter().any(|n| *n != 0), egui::Button::new("Play")).clicked() { audition = Some(step.notes); }
                     if ui.button("Clear notes").clicked() { step.notes = [0; 4]; }
                 });
                 ui.horizontal(|ui| {
@@ -214,7 +313,7 @@ impl App {
                     ui.label(format!("Keyboard octave {}", i16::from(builder.octave) - 1));
                     if ui.add_enabled(builder.octave < 9, egui::Button::new("+")).clicked() { builder.octave += 1; }
                 });
-                if keyboard(ui, builder.octave, &mut step.notes) { audition = Some(step.notes); }
+                if keyboard(ui, builder.octave, &mut step.notes, ink) { audition = Some(step.notes); }
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Gate");
                     ui.add(egui::DragValue::new(&mut step.gate_steps).range(1..=2048).suffix(" steps"));
@@ -242,7 +341,7 @@ impl App {
         if generate_tbs { self.linked_tbs_from_chords(row); }
         if let (Some(notes), Some(link)) = (audition, &mut self.link) {
             link.effect_command(orb_player::Command::AcidLive {
-                slot: row, event: orb_engine::studio::acid_live::Event::Audition { notes, frames: 44_100 },
+                slot: row, event: orb_engine::studio::acid_live::Event::Audition { notes, frames: 2 * 44_100 },
             });
         }
     }
@@ -309,6 +408,18 @@ mod tests {
         assert_eq!(voicing(48, &[0,4,7,14], 1, Spread::Close), Some([52,55,62,72]));
         assert_eq!(voicing(48, &[0,4,7,11], 0, Spread::Drop2), Some([43,48,52,59]));
         assert_eq!(voicing(124, &[0,3,7], 0, Spread::Close), None);
+    }
+
+    #[test]
+    fn builder_follows_a_selected_inversion_without_touching_the_notes() {
+        let mut builder = Builder::default();
+        for notes in [[50,53,57,60], [53,57,60,62], [43,48,52,59]] {
+            builder.follow(notes);
+            assert_eq!(voicing(builder.root, CHORDS[builder.quality].1,
+                builder.inversion, SPREADS[builder.spread].1), Some(notes));
+        }
+        builder.follow([50,57,62,69]);
+        assert_eq!((builder.root, CHORDS[builder.quality].0), (50, "Power fifth"));
     }
 
     #[test]

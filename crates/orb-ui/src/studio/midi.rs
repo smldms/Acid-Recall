@@ -20,10 +20,19 @@ pub fn controls() -> Vec<(String, String)> {
         ("808", ["BD","SD","LT","MT","HT","RS","CP","CB","CY","OH","CH"]),
         ("909", ["BD","SD","LT","MT","HT","RS","CP","CH","OH","CC","RC"]),
     ] {
+        out.push((
+            format!("studio.tr{machine}.1.impact"),
+            format!("TR-{machine} / BD / Impact"),
+        ));
         for (i, voice) in names.into_iter().enumerate() {
-            for field in ["tune", "decay", "delay"] {
+            for (field, label) in [
+                ("tune", "Tune"),
+                ("decay", "Decay"),
+                ("delay", "Shift (ms)"),
+                ("delay_send", "Delay send"),
+            ] {
                 out.push((format!("studio.tr{machine}.{}.{field}", i + 1),
-                    format!("TR-{machine} / {voice} / {field}")));
+                    format!("TR-{machine} / {voice} / {label}")));
             }
         }
     }
@@ -227,25 +236,41 @@ fn filter_index(id: &str) -> Option<usize> {
     id.strip_prefix("studio.filter")?.parse::<usize>().ok()?.checked_sub(1).filter(|i| *i < 5)
 }
 
+/// Only a TR send gesture wakes DELAY. Loading a project
+/// or recalling a scene must preserve the saved global bypass state.
+pub(crate) fn engage_tr_delay(panel: &mut crate::model::Panel) {
+    if !panel.vintage && !panel.toggle_on("delay.on") {
+        panel.press("delay.on", 0.);
+    }
+}
+
 pub(crate) fn tr_target(id: &str) -> Option<(usize, usize, &str)> {
     let (machine, part) = id.strip_prefix("studio.tr")?.split_once('.')?;
     let i = match machine { "808" => 0, "909" => 1, _ => return None };
     let (column, field) = part.split_once('.')?;
     let j = column.parse().ok()?;
-    ((1..=11).contains(&j) && matches!(field, "tune" | "delay" | "decay")).then_some((i, j, field))
+    let valid = match field {
+        "impact" => j == 1,
+        "tune" | "delay" | "decay" | "delay_send" => (1..=11).contains(&j),
+        _ => false,
+    };
+    valid.then_some((i, j, field))
 }
 
-fn tr_range(lane: &orb_engine::studio::kit::Lane, field: &str) -> (f64, u8) {
+fn tr_range(kit: &orb_engine::studio::kit::Kit, j: usize, field: &str) -> (f64, u8) {
+    let lane = &kit.lanes[j];
     match field {
+        "impact" => (127.0, kit.impact),
         "tune" => (48.0, (lane.tune + 24) as u8),
         "delay" => (50.0, lane.delay_ms),
+        "delay_send" => (127.0, lane.delay_send),
         _ => (127.0, lane.decay),
     }
 }
 
 fn value(settings: &Settings, id: &str) -> f64 {
     if let Some((i, j, field)) = tr_target(id) {
-        let (steps, current) = tr_range(&settings.kits[i].lanes[j], field);
+        let (steps, current) = tr_range(&settings.kits[i], j, field);
         return f64::from(current) / steps;
     }
     if let Some(name) = id.strip_prefix("studio.rumble.") {
@@ -396,10 +421,13 @@ impl App {
             }
             let s = &mut self.studio.settings;
             if let Some((i, j, field)) = tr_target(id) {
-                let lane = &mut std::sync::Arc::make_mut(&mut s.kits[i]).lanes[j];
+                let kit = std::sync::Arc::make_mut(&mut s.kits[i]);
+                let lane = &mut kit.lanes[j];
                 match field {
+                    "impact" => kit.impact = raw as u8,
                     "tune" => lane.tune = (v * 48.0).round() as i8 - 24,
                     "delay" => lane.delay_ms = (v * 50.0).round() as u8,
+                    "delay_send" => lane.delay_send = raw as u8,
                     _ => lane.decay = raw as u8,
                 }
                 continue;
@@ -577,7 +605,7 @@ impl App {
             }
             let discrete = match id.as_str() {
                 name if name.starts_with("studio.tr") => tr_target(name)
-                    .map(|(i,j,field)| tr_range(&s.kits[i].lanes[j], field)),
+                    .map(|(i,j,field)| tr_range(&s.kits[i], j, field)),
                 "studio.drive" => Some((2.0, s.drive_model)),
                 "studio.rumble.source" => Some((10.0, s.rumble.source)),
                 "studio.rumble.cadence" => Some((GROOVES.len() as f64, s.rumble.cadence)),
@@ -801,7 +829,9 @@ mod tests {
 
     #[test]
     fn all_studio_controls_are_registered_with_correct_midi_behavior() {
-        assert_eq!(controls().len(), 254 + 66 + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
+        // Each TR has four trims per voice and one native kick impact control.
+        let tr_controls = 2 * (11 * 4 + 1);
+        assert_eq!(controls().len(), 254 + tr_controls + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
         let panel = Panel::new();
         for (id, _) in controls() {
             assert!(kind(&id).is_some(), "{id}");
@@ -818,10 +848,40 @@ mod tests {
     }
 
     #[test]
+    fn tr_delay_send_follows_cc_and_preserves_legacy_timing_and_bypass() {
+        let mut app = App::new(Panel::new(), None);
+        let mut router = Router::default();
+        for (i, machine) in ["808", "909"].into_iter().enumerate() {
+            for j in 1..=11 {
+                let id = format!("studio.tr{machine}.{j}.delay_send");
+                let old = format!("studio.tr{machine}.{j}.delay");
+                app.panel.adopt("delay.on", 0);
+                move_cc(&mut app, &mut router, &old, 64, false);
+                assert!(!app.panel.toggle_on("delay.on"));
+                move_cc(&mut app, &mut router, &id, 127, true);
+                assert!(app.panel.toggle_on("delay.on"));
+                let lane = &app.studio.settings.kits[i].lanes[j];
+                assert_eq!((lane.delay_ms, lane.delay_send), (25, 127));
+                app.panel.adopt("delay.on", 0);
+                move_cc(&mut app, &mut router, &id, 127, true);
+                assert!(app.panel.toggle_on("delay.on"));
+                app.panel.adopt("delay.on", 0);
+                move_cc(&mut app, &mut router, &id, 0, true);
+                assert!(!app.panel.toggle_on("delay.on"));
+                assert_eq!(app.studio.settings.kits[i].lanes[j].delay_send, 0);
+            }
+        }
+        assert!(tr_target("studio.tr909.0.delay_send").is_none());
+        assert!(tr_target("studio.tr808.2.impact").is_none());
+    }
+
+    #[test]
     fn selectors_keep_pickup_latched_through_every_quantization_boundary() {
         for id in [
             "studio.tr808.11.delay",
+            "studio.tr909.8.delay_send",
             "studio.tr909.1.tune",
+            "studio.tr808.1.impact",
             "studio.tr909.11.decay",
             "studio.drive",
             "studio.ch808",
@@ -842,6 +902,8 @@ mod tests {
             let lane = &app.studio.settings.lanes[0];
             match id {
                 "studio.tr808.11.delay" => assert_eq!(app.studio.settings.kits[0].lanes[11].delay_ms, 50),
+                "studio.tr909.8.delay_send" => assert_eq!(app.studio.settings.kits[1].lanes[8].delay_send, 127),
+                "studio.tr808.1.impact" => assert_eq!(app.studio.settings.kits[0].impact, 127),
                 "studio.tr909.1.tune" => assert_eq!(app.studio.settings.kits[1].lanes[1].tune, 24),
                 "studio.tr909.11.decay" => assert_eq!(app.studio.settings.kits[1].lanes[11].decay, 127),
                 "studio.drive" => assert_eq!(app.studio.settings.drive_model, 2),

@@ -17,6 +17,8 @@ pub struct Lane {
     pub tune: i8,
     pub decay: u8,
     pub delay_ms: u8,
+    /// Per-voice send to the shared, tempo-synced native delay.
+    pub delay_send: u8,
     pub name: String,
     pub asset: Option<i64>,
     #[serde(skip)]
@@ -30,6 +32,7 @@ impl Default for Lane {
             tune: 0,
             decay: 127,
             delay_ms: 0,
+            delay_send: 0,
             name: String::new(),
             asset: None,
             sample: None,
@@ -50,11 +53,12 @@ impl Lane {
             || !(-24..=24).contains(&self.tune)
             || self.decay > 127
             || self.delay_ms > 50
+            || self.delay_send > 127
             || self.name.chars().count() > 96
             || self.name.chars().any(char::is_control)
             || (self.source == USER && self.asset.is_none())
         {
-            return Err("Invalid TR sound, tuning, decay, or input delay".into());
+            return Err("Invalid TR sound, tuning, decay, timing, or delay send".into());
         }
         Ok(())
     }
@@ -74,9 +78,12 @@ pub fn sample_id(s: &Sample) -> i64 {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Kit {
     pub lanes: [Lane; 12],
+    /// BD only. Zero bypasses the transient and body shaper in existing sets.
+    #[serde(default)]
+    pub impact: u8,
 }
 
 pub fn is_empty(kits: &[Arc<Kit>; 2]) -> bool {
     kits.iter()
-        .all(|k| k.lanes.iter().all(|l| *l == Lane::default()))
+        .all(|k| k.impact == 0 && k.lanes.iter().all(|l| *l == Lane::default()))
 }

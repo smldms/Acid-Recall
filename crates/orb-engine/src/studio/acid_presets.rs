@@ -666,7 +666,107 @@ pub const PRESETS: &[(&str, Patch)] = &[
     ("Atmos / Drift", DRIFT),
     ("Atmos / Rotor", ROTOR),
     ("Atmos / Abyss", ABYSS),
+    ("Alloy / Monolith", MONOLITH),
+    ("Alloy / Wireglass", WIREGLASS),
+    ("Alloy / Turbine", TURBINE),
+    ("Alloy / Sirens", SIRENS),
+    ("Alloy / Cistern", CISTERN),
+    ("Alloy / Arc Flash", ARC_FLASH),
+    ("Alloy / Lattice", LATTICE),
+    ("Alloy / Ash Choir", ASH_CHOIR),
 ];
+
+/// Four additive materials. Two different articulations per material, all polyphonic.
+pub const ALLOY_START: usize = 74;
+
+const ALLOY: Patch = Patch {
+    osc_mode: 5, compensated: true, sub: 0.0, lfo_sync: 1, lfo_depth: 0.82,
+    macro_ranges: [[0.23, 0.81], [0.42, 0.99], [0.45, 0.98], [0.09, 0.82]],
+    ..Patch::INIT
+};
+
+// The bow circles a heavy plate once every four bars. Let the low-mid partials ring.
+const MONOLITH: Patch = Patch {
+    fm_algorithm: 0, wave_a: 0.36, wave_b: 0.46, detune: 0.62, mix: 0.55,
+    attack: 0.45, decay: 0.91, sustain: 0.87, release: 0.92,
+    cutoff: 0.33, resonance: 0.53, filter_env: 0.15, drive: 0.31, chorus: 0.56,
+    lfo_division: 2, lfo_target: 3,
+    routes: [route(1, 0, 0.29), route(1, 2, -0.084), route(4, 1, 0.19), route(2, 3, 0.12)],
+    ..ALLOY
+};
+
+// Each pitch owns six differently timed glints. Let edges move above the chord.
+const WIREGLASS: Patch = Patch {
+    fm_algorithm: 1, wave_a: 0.72, wave_b: 0.71, detune: 0.12, mix: 0.81,
+    attack: 0.18, decay: 0.67, sustain: 0.85, release: 0.79,
+    cutoff: 0.76, resonance: 0.29, filter_env: 0.14, drive: 0.12, chorus: 0.38,
+    lfo_division: 3, lfo_target: 0, lfo_depth: 0.96,
+    routes: [route(1, 0, -0.36), route(6, 3, 0.13), route(2, 0, 0.18), route(4, 5, 0.17)],
+    ..ALLOY
+};
+
+// Three smoothed metallic stabs over four motor pulses per bar, even on a single held key.
+const TURBINE: Patch = Patch {
+    fm_algorithm: 2, wave_a: 0.53, wave_b: 0.63, detune: 0.19, mix: 0.71,
+    attack: 0.2, decay: 0.76, sustain: 0.89, release: 0.57,
+    cutoff: 0.48, resonance: 0.68, filter_env: 0.23, drive: 0.33, chorus: 0.17,
+    lfo_division: 4, lfo_target: 1, lfo_depth: 1.0,
+    macro_ranges: [[0.31, 0.75], [0.67, 1.0], [0.24, 0.90], [0.04, 0.68]],
+    routes: [route(1, 0, -0.29), route(1, 2, -0.2), route(6, 1, 0.36), route(2, 5, 0.16)],
+    ..ALLOY
+};
+
+// The two lower formants travel against each other while the fundamental stays fixed.
+const SIRENS: Patch = Patch {
+    fm_algorithm: 3, wave_a: 0.72, wave_b: 0.55, detune: 0.055, mix: 0.81,
+    attack: 0.36, decay: 0.68, sustain: 0.90, release: 0.84,
+    filter_mode: 1, cutoff: 0.49, resonance: 0.67, drive: 0.19, chorus: 0.22,
+    lfo_division: 5, lfo_target: 0, lfo_depth: 0.56,
+    routes: [route(1, 0, 0.26), route(1, 1, -0.37), route(4, 2, 0.11), route(6, 5, 0.15)],
+    ..ALLOY
+};
+
+// A short, damped strike followed by a hollow, strongly dispersed plate resonance.
+const CISTERN: Patch = Patch {
+    fm_algorithm: 0, wave_a: 0.81, wave_b: 0.85, detune: 0.17, mix: 0.84,
+    attack: 0.04, decay: 0.57, sustain: 0.65, release: 0.92,
+    filter_mode: 1, cutoff: 0.23, resonance: 0.72, filter_env: 0.56, drive: 0.35, chorus: 0.13,
+    lfo_division: 7, lfo_target: 3, lfo_depth: 0.71,
+    routes: [route(1, 0, 0.19), route(2, 3, -0.13), route(4, 2, 0.09), route(6, 1, 0.10)],
+    ..ALLOY
+};
+
+// Resonant glass with a fast front and a wash of irregular high partials.
+const ARC_FLASH: Patch = Patch {
+    fm_algorithm: 1, wave_a: 0.28, wave_b: 0.17, detune: 0.42, mix: 0.89,
+    attack: 0.055, decay: 0.46, sustain: 0.64, release: 0.70,
+    filter_mode: 2, cutoff: 0.20, resonance: 0.41, filter_env: 0.19, drive: 0.49, chorus: 0.18,
+    lfo_division: 6, lfo_target: 0, lfo_depth: 1.0, lfo_shape: 1,
+    routes: [route(1, 0, 0.21), route(4, 1, 0.49), route(2, 0, 0.32), route(6, 3, 0.15)],
+    ..ALLOY
+};
+
+// Motor teeth in dotted half notes. The clock realigns with 4/4 after three bars.
+const LATTICE: Patch = Patch {
+    fm_algorithm: 2, wave_a: 0.82, wave_b: 0.76, detune: 0.17, mix: 0.88,
+    attack: 0.25, decay: 0.94, sustain: 0.93, release: 0.77,
+    filter_mode: 1, cutoff: 0.49, resonance: 0.60, filter_env: 0.18, drive: 0.51, chorus: 0.28,
+    lfo_division: 5, lfo_target: 3, lfo_depth: 0.91,
+    macro_ranges: [[0.25, 0.75], [0.52, 1.0], [0.42, 0.95], [0.11, 0.84]],
+    routes: [route(1, 2, 0.17), route(2, 0, 0.11), route(4, 1, 0.21), route(6, 5, 0.29)],
+    ..ALLOY
+};
+
+// Slow minor choir. The top formant fades into the room over an eight-bar cycle.
+const ASH_CHOIR: Patch = Patch {
+    fm_algorithm: 3, wave_a: 0.44, wave_b: 0.38, detune: 0.89, mix: 0.82,
+    attack: 0.58, decay: 0.91, sustain: 0.94, release: 0.97,
+    cutoff: 0.49, resonance: 0.56, filter_env: 0.29, drive: 0.11, chorus: 0.61,
+    lfo_division: 1, lfo_target: 0, lfo_depth: 0.87,
+    macro_ranges: [[0.23, 0.82], [0.22, 0.85], [0.54, 1.0], [0.27, 0.96]],
+    routes: [route(1, 1, 0.28), route(2, 0, -0.23), route(4, 3, 0.22), route(6, 2, 0.13)],
+    ..ALLOY
+};
 
 pub const INDUSTRIAL_START: usize = 36;
 const fn route(source: u8, dest: u8, amount: f32) -> ModRoute { ModRoute { source, dest, amount } }
@@ -899,7 +999,8 @@ mod tests {
         assert_eq!(INDUSTRIAL_START - EXPERIMENTAL_START, 12);
         assert_eq!(RAW_START - INDUSTRIAL_START, 24);
         assert_eq!(ATMOS_START - RAW_START, 8);
-        assert_eq!(PRESETS.len() - ATMOS_START, 6);
+        assert_eq!(ALLOY_START - ATMOS_START, 6);
+        assert_eq!(PRESETS.len() - ALLOY_START, 8);
         assert!(PRESETS.len() <= 128);
         for (index, (name, patch)) in PRESETS.iter().enumerate().skip(EXPERIMENTAL_START) {
             if index < INDUSTRIAL_START { assert!(name.starts_with("Experimental / ")); }
@@ -986,7 +1087,7 @@ mod tests {
         use crate::studio::acid_synth::{Bank, Instrument, Step};
         let bank = Bank::new();
         let ticks_per_frame = 137.0 * 192.0 / (60.0 * 44100.0);
-        for (i, (name, patch)) in PRESETS[ATMOS_START..].iter().enumerate() {
+        for (i, (name, patch)) in PRESETS[ATMOS_START..ALLOY_START].iter().enumerate() {
             assert!(name.starts_with("Atmos / "));
             assert!(!patch.mono && patch.compensated && patch.sub == 0.0, "{name}");
             assert_ne!(patch.lfo_target, 2, "{name} modulates pitch");

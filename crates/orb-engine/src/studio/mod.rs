@@ -11,6 +11,7 @@ mod drive;
 pub use bus::SamplerBusSettings;
 pub mod convolution;
 pub mod drums;
+mod impact;
 pub mod iron;
 pub mod kit;
 pub mod kit_play;
@@ -121,6 +122,11 @@ impl Settings {
             slot.prepare_phrase();
         }
         self.rumble.sanitize();
+        for kit in &mut self.kits {
+            if kit.impact > 127 {
+                std::sync::Arc::make_mut(kit).impact = 127;
+            }
+        }
         self.drive_model = self.drive_model.min(2);
         self.hat_tail = self.hat_tail.map(|d| d.min(127));
         self.filters=self.filters.map(|x|x.min(1000));
@@ -290,10 +296,23 @@ impl Studio {
         std::array::from_fn(|i| self.synths[i].modulation)
     }
 
+    /// Gated targets for both synths, including sequencer, MIDI and Chord Lab.
+    pub fn synth_notes(&self) -> [[u8; acid_synth::VOICES]; 2] {
+        std::array::from_fn(|i| self.synths[i].held_notes())
+    }
+
     pub fn live_note(&mut self, slot: usize, event: acid_live::Event, tick: f64, advance: f64) {
         if let Some(instrument) = self.synths.get_mut(slot)
             && self.settings.synth_slots[slot].enabled
         {
+            // The sequencer takes the first non-empty note in Mono. Preview it identically.
+            let event = match event {
+                acid_live::Event::Audition { notes, frames } if self.settings.synth_slots[slot].patch.mono => {
+                    let first = notes.into_iter().find(|&n| n != 0).unwrap_or_default();
+                    acid_live::Event::Audition { notes: [first, 0, 0, 0], frames }
+                }
+                event => event,
+            };
             instrument.live_event(event, tick, advance);
         }
     }
@@ -349,6 +368,11 @@ impl Studio {
     pub fn begin(&mut self) {
         self.rumble.bd = [[0.0; 64]; 2];
         self.send = [[0.0; 64]; 2];
+    }
+
+    /// Match the trim used for this block's kick tap on each TR channel.
+    pub(crate) fn drum_trim(&self, index: usize) -> f64 {
+        self.drum_gain[index]
     }
 
     /// Smoothed output trim after inserts, before meters and sends; legacy frames skip it.

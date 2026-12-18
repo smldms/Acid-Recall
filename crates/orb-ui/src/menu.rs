@@ -624,6 +624,7 @@ impl App {
             self.studio.content = true;
             self.studio.settings.iron = [true; 2];
             self.studio.settings.drive_model = 2;
+            self.studio_kick_defaults();
             self.studio_mirror();
         }
     }

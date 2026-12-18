@@ -377,6 +377,7 @@ pub struct Snapshot {
     /// Sampler stereo bus peaks after its global fader/insert, before the master fader.
     pub sampler_meter: [u8; 2],
     pub synth_modulation: [f32; 2],
+    pub synth_notes: [[u8; 12]; 2],
     pub sampler_playheads: [Option<orb_engine::studio::sampler::Playhead>; 8],
     pub closed_hat_level: u8,
     /// Current TB gain reductions, in percent, from the optional sidechain processor.
@@ -1361,6 +1362,7 @@ impl Audio {
             .as_ref()
             .map_or([0; 2], |studio| studio.sampler_meter());
         s.synth_modulation = f.studio.as_ref().map_or([0.0; 2], |studio| studio.synth_modulation());
+        s.synth_notes = f.studio.as_ref().map_or([[0; 12]; 2], |studio| studio.synth_notes());
         s.sampler_playheads = f.studio.as_ref().map_or([None; 8], |studio| {
             studio.sampler.playheads(&studio.settings.lanes)
         });

@@ -1,6 +1,14 @@
-# ACID RECALL • V2 alpha 9
+# ACID RECALL • V2 alpha 10
 
 Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through S9, including .orb338 and .recall. Previous applications cannot read S9 projects.
+
+## Foundry Live 137
+
+Open **Foundry-Live-137.recall** in Pattern mode. Start playback, press F12, select 5 in RECALL UNIT, press RECALL, then repeat for 6 four bars later. See Foundry-Live-137-FR.md for the eight-scene performance. The four hits and impulse response are embedded. The project is intended for alpha 10.
+
+Studio starts with master COMP and LIMIT enabled. Recall leaves compressor settings, routing and bypass alone. Intentional compressor bypass can be saved. Limiter bypass lasts for the session. The stereo-linked sample peak limiter follows the live pad bus with a −1 dBFS ceiling. Review DIST levels on older projects as Studio saturation now uses a gentler parallel curve.
+
+In AcidSynth, choose an Atmos preset, open Chord and select **4-bar pad from TBs**. This replaces the selected synth phrase with two sustained voicings derived from active TB notes, accents and tuning. Use Undo Random to restore the previous grid. Reapply after tuning changes. The six appended factory presets may shift intermediate positions of normalized MIDI preset controls.
 
 ## Foundry 140
 

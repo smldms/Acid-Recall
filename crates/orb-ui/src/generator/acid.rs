@@ -77,6 +77,60 @@ impl Riff {
     }
 }
 
+/// Keep a common pedal for four bars. Score open voicings over every phase
+/// of the TB loops, so a short asymmetric riff cannot bias the first bar.
+pub(super) fn sustained_pad(options: &Options, riffs: &[Riff]) -> Vec<Step> {
+    let mut weights = [0; 12];
+    for riff in riffs {
+        riff.evidence(0, 64, 48, 64 * 48, &mut weights);
+    }
+    let key = usize::from(options.root) % 12;
+    let root = (0..12).max_by_key(|&pc| (weights[pc], pc == key)).unwrap();
+    let scale = options.scale.intervals();
+    let score = |interval: u8| {
+        let pc = (root + usize::from(interval)) % 12;
+        let clashes = weights[(pc + 11) % 12] + weights[(pc + 1) % 12];
+        4 * weights[pc] - 5 * clashes - 2 * weights[(pc + 6) % 12]
+            + i32::from(scale.contains(&(interval % 12)))
+    };
+    // Two inversions of each upper structure. When the third is ambiguous
+    // prefer a bare fifth over imposing major or minor on a single-note riff.
+    let colors = [
+        ([7, 12, 19], [7, 19, 24]),
+        ([7, 12, 15], [7, 15, 19]),
+        ([7, 12, 16], [7, 16, 19]),
+        ([7, 10, 15], [7, 15, 22]),
+        ([5, 10, 17], [5, 17, 22]),
+        ([7, 12, 14], [7, 14, 19]),
+        ([5, 12, 17], [5, 17, 24]),
+    ];
+    let mut best = colors[0];
+    let mut high = i32::MIN;
+    for pair in colors {
+        // Count a duplicated pitch class only once. The pedal is shared.
+        let mut used = [false; 12];
+        used[0] = true;
+        let mut fit = 0;
+        for interval in pair.0 {
+            if !std::mem::replace(&mut used[usize::from(interval % 12)], true) {
+                fit += score(interval) - 2;
+            }
+        }
+        if fit > high {
+            high = fit;
+            best = pair;
+        }
+    }
+    let mut phrase = vec![Step::default(); 64];
+    for (index, [a, b, c]) in [(0, best.0), (32, best.1)] {
+        phrase[index] = Step {
+            notes: [0, a, b, c].map(|n| 48 + root as u8 + n),
+            gate_steps: 30,
+        };
+    }
+    phrase
+}
+
 pub(super) fn linked_phrase(options: &Options, riffs: &[Riff], slot: &Slot, seed: u64, upper: bool) -> Vec<Step> {
     let mut out = vec![Step::default(); slot.step_count()];
     if options.density == 0 { return out; }

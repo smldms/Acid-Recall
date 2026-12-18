@@ -292,6 +292,7 @@ pub struct Output {
     channels: usize,
     output_pair: usize,
     resampler: Option<Resample>,
+    resampled_guard: orb_engine::studio::limiter::Limiter,
     scratch: Box<[f32; 2 * SCRATCH_FRAMES]>,
 }
 
@@ -421,6 +422,7 @@ impl Output {
             channels,
             output_pair,
             resampler,
+            resampled_guard: orb_engine::studio::limiter::Limiter::at_rate(rate),
             scratch: Box::new([0.0; 2 * SCRATCH_FRAMES]),
         })
     }
@@ -447,6 +449,14 @@ impl Output {
                         self.audio.output_error();
                         chunk.fill(silent);
                         continue;
+                    }
+                    // Sinc reconstruction can create new peaks between engine
+                    // samples. Guard those at the actual device sample rate.
+                    self.resampled_guard.set_enabled(self.audio.master.enabled);
+                    if self.audio.master.enabled {
+                        for pair in s.as_chunks_mut::<2>().0 {
+                            *pair = self.resampled_guard.process(*pair);
+                        }
                     }
                 }
             }

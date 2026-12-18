@@ -8,7 +8,7 @@ pub struct Reading {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Meter {
+pub struct Meter {
     peak: f64,
     level: f64,
     hold: f64,

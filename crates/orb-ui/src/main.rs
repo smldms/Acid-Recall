@@ -283,7 +283,11 @@ fn main() -> eframe::Result {
             }
         }
         let mut session = orb_player::output::Session::new(audio);
-        if let Err(e) = session.apply(&settings.audio) {
+        // Still project captures load the real editor and song without opening
+        // a device on headless workers. Interactive use and --play keep audio.
+        let still_project = shot.is_some() && !play
+            && song.as_deref().is_some_and(orb_ui::studio::project::is_project_path);
+        if !still_project && let Err(e) = session.apply(&settings.audio) {
             start_errors.push(format!("Saved audio output: {e}"));
             if settings.audio != orb_player::output::Config::default()
                 && let Err(fallback) = session.apply(&orb_player::output::Config::default())
@@ -352,6 +356,7 @@ fn main() -> eframe::Result {
             app.audio_session = audio_session;
             app.menu = true;
             app.studio.modern = true;
+            app.set_master_limiter(true);
             if demo {
                 let frames = (0..88200)
                     .map(|i| {

@@ -156,6 +156,9 @@ pub struct Renderer {
     pub independent_hats: bool,
     /// Optional prepared Studio session, consumed by the next offline render.
     pub studio: Option<Box<orb_engine::studio::Studio>>,
+    /// A session can explicitly bypass or enable its master independent
+    /// of the optional Studio sampler and room assets.
+    pub master_limiter: Option<bool>,
     pub closed_hat_level: Option<u8>,
     /// Optional app extension; the default CLI and reference renders keep it disabled.
     pub sidechain: orb_engine::sidechain::Config,
@@ -169,6 +172,7 @@ impl Renderer {
         Renderer {
             independent_hats: false,
             studio: None,
+            master_limiter: None,
             closed_hat_level: None,
             sidechain: orb_engine::sidechain::Config::default(),
             tables: Arc::new(Tables::new()),
@@ -185,6 +189,7 @@ impl Renderer {
         engine.frame.sidechain.set_config(self.sidechain);
         engine.frame.devices.channels[3].set_closed_hat_level(self.closed_hat_level);
         engine.frame.studio = self.studio.take();
+        engine.master_limiter = self.master_limiter;
         engine.frame.sync_studio_drum_banks();
         engine.frame.independent_hats = self.independent_hats;
         let samples = export::export_song(&mut engine, song, idle_blocks)

@@ -660,6 +660,12 @@ pub const PRESETS: &[(&str, Patch)] = &[
     ("Raw / Fog", FOG),
     ("Raw / Rubble", RUBBLE),
     ("Raw / Relic", RELIC),
+    ("Atmos / Vault", VAULT),
+    ("Atmos / Oxide", OXIDE),
+    ("Atmos / Nave", NAVE),
+    ("Atmos / Drift", DRIFT),
+    ("Atmos / Rotor", ROTOR),
+    ("Atmos / Abyss", ABYSS),
 ];
 
 pub const INDUSTRIAL_START: usize = 36;
@@ -731,6 +737,7 @@ const CABLE: Patch = Patch {
 };
 
 // The envelope excites two inharmonic stacks then leaves a narrow metallic ring.
+#[allow(clippy::approx_constant, reason = "6.28 is the calibrated FM ratio for Sheet")]
 const SHEET: Patch = Patch {
     osc_mode: 3, fm_algorithm: 3, fm_ratios: [3.43, 6.28, 10.71],
     fm_index: 0.29, fm_feedback: 0.33, mix: 0.62,
@@ -798,6 +805,78 @@ const RELIC: Patch = Patch {
     compensated: true, ..Patch::INIT
 };
 
+/// The pad bank keeps the root fixed while modulating its partials. No sub oscillator,
+/// pitch modulation or added thirds: the TBs and the chord determine the harmony.
+pub const ATMOS_START: usize = 68;
+
+// Bowed unison. Crossfade two beating oscillators as the low-pass opens over four bars.
+const VAULT: Patch = Patch {
+    wave_a: 0.63, wave_b: 0.77, detune: 0.43, mix: 0.42,
+    attack: 0.43, decay: 0.94, sustain: 0.87, release: 0.86,
+    cutoff: 0.33, resonance: 0.53, filter_env: 0.19, chorus: 0.64, drive: 0.13,
+    lfo_sync: 1, lfo_division: 2, lfo_depth: 0.52, lfo_target: 1,
+    macro_ranges: [[0.27, 0.74], [0.20, 0.87], [0.45, 0.98], [0.22, 0.88]],
+    routes: [route(1, 3, -0.18), route(1, 1, 0.15), route(2, 0, 0.08), route(6, 2, 0.06)],
+    compensated: true, ..Patch::INIT
+};
+
+// Parallel FM pairs. The upper pair beats against the octave of the first,
+// with a slow unsynced modulation so that the texture shifts on each repeat.
+const OXIDE: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 1, fm_ratios: [2.0, 2.008, 3.004],
+    fm_index: 0.22, fm_feedback: 0.13, mix: 0.39,
+    attack: 0.33, decay: 0.85, sustain: 0.81, release: 0.77,
+    cutoff: 0.47, resonance: 0.52, filter_env: 0.12, chorus: 0.56, drive: 0.17,
+    lfo_rate: 0.131, lfo_depth: 0.67, lfo_target: 3,
+    macro_ranges: [[0.28, 0.76], [0.20, 0.84], [0.34, 0.93], [0.31, 0.80]],
+    routes: [route(1, 0, 0.09), route(1, 2, -0.13), route(4, 1, 0.23), route(2, 0, 0.06)],
+    compensated: true, ..Patch::INIT
+};
+
+// A choir-like octave enters gradually above the main voice, then recedes.
+const NAVE: Patch = Patch {
+    wave_a: 0.43, wave_b: 0.72, transpose_b: 12, detune: 0.34, mix: 0.17,
+    attack: 0.54, decay: 0.95, sustain: 0.90, release: 0.94,
+    filter_mode: 2, cutoff: 0.12, resonance: 0.41, drive: 0.17, chorus: 0.82,
+    lfo_sync: 1, lfo_division: 1, lfo_target: 0, lfo_depth: 0.55,
+    macro_ranges: [[0.32, 0.71], [0.14, 0.87], [0.51, 1.0], [0.20, 0.94]],
+    routes: [route(1, 3, 0.16), route(2, 3, 0.24), route(1, 1, -0.19), route(6, 0, 0.11)],
+    compensated: true, ..Patch::INIT
+};
+
+// Slowly varying phase modulation. The band-pass lets the pads float above the bass.
+const DRIFT: Patch = Patch {
+    osc_mode: 2, wave_a: 0.21, wave_b: 0.37, transpose_b: 12, detune: 0.48, mix: 0.42,
+    attack: 0.41, decay: 0.75, sustain: 0.79, release: 0.97,
+    filter_mode: 1, cutoff: 0.29, resonance: 0.70, filter_env: 0.17, drive: 0.23,
+    chorus: 0.67, lfo_rate: 0.094, lfo_target: 3, lfo_depth: 0.68,
+    macro_ranges: [[0.28, 0.69], [0.15, 0.85], [0.40, 0.94], [0.26, 0.92]],
+    routes: [route(1, 0, -0.21), route(1, 2, 0.08), route(2, 1, 0.12), route(6, 3, 0.22)],
+    compensated: true, ..Patch::INIT
+};
+
+// A hard-synced stack breathes against the straight kick in dotted quarters.
+const ROTOR: Patch = Patch {
+    osc_mode: 4, sync: 0.31, fold: 0.16, mix: 0.38,
+    attack: 0.29, decay: 0.68, sustain: 0.78, release: 0.73,
+    filter_mode: 1, cutoff: 0.28, resonance: 0.68, filter_env: 0.16, drive: 0.16, chorus: 0.47,
+    lfo_sync: 1, lfo_division: 7, lfo_shape: 1, lfo_target: 1, lfo_depth: 0.68,
+    macro_ranges: [[0.31, 0.70], [0.22, 0.80], [0.34, 0.93], [0.22, 0.81]],
+    routes: [route(1, 0, 0.11), route(1, 1, 0.06), route(4, 3, 0.22), route(1, 3, -0.12)],
+    compensated: true, ..Patch::INIT
+};
+
+// An octave ring modulator swells through the fundamental over eight bars.
+const ABYSS: Patch = Patch {
+    osc_mode: 1, wave_a: 0.17, wave_b: 0.46, transpose_b: 12, detune: 0.20, mix: 0.36,
+    attack: 0.63, decay: 0.93, sustain: 0.92, release: 0.98,
+    cutoff: 0.27, resonance: 0.43, filter_env: 0.13, chorus: 0.71, drive: 0.17,
+    lfo_sync: 1, lfo_division: 1, lfo_target: 3, lfo_depth: 0.77,
+    macro_ranges: [[0.30, 0.78], [0.15, 0.93], [0.29, 0.94], [0.27, 0.90]],
+    routes: [route(1, 2, 0.11), route(1, 1, 0.25), route(4, 0, 0.025), route(2, 5, 0.17)],
+    compensated: true, ..Patch::INIT
+};
+
 impl super::acid_synth::Slot {
     /// Replace only the sound. Macro positions and the playing phrase belong to the slot.
     pub fn select_factory_preset(&mut self, index: usize) {
@@ -819,7 +898,8 @@ mod tests {
         assert_eq!(PRESETS[EXPERIMENTAL_START - 1].0, "Bass / Relay Shunt");
         assert_eq!(INDUSTRIAL_START - EXPERIMENTAL_START, 12);
         assert_eq!(RAW_START - INDUSTRIAL_START, 24);
-        assert_eq!(PRESETS.len() - RAW_START, 8);
+        assert_eq!(ATMOS_START - RAW_START, 8);
+        assert_eq!(PRESETS.len() - ATMOS_START, 6);
         assert!(PRESETS.len() <= 128);
         for (index, (name, patch)) in PRESETS.iter().enumerate().skip(EXPERIMENTAL_START) {
             if index < INDUSTRIAL_START { assert!(name.starts_with("Experimental / ")); }
@@ -898,6 +978,48 @@ mod tests {
             let rms = (energy / (300.0 * 64.0)).sqrt();
             assert!((0.006..0.15).contains(&rms), "{name} RMS {rms}");
             assert!(changed > 0.01 * energy, "{name} does not respond to macros");
+        }
+    }
+
+    #[test]
+    fn atmos_sustains_a_tuned_chord_in_stereo_and_mono_at_137() {
+        use crate::studio::acid_synth::{Bank, Instrument, Step};
+        let bank = Bank::new();
+        let ticks_per_frame = 137.0 * 192.0 / (60.0 * 44100.0);
+        for (i, (name, patch)) in PRESETS[ATMOS_START..].iter().enumerate() {
+            assert!(name.starts_with("Atmos / "));
+            assert!(!patch.mono && patch.compensated && patch.sub == 0.0, "{name}");
+            assert_ne!(patch.lfo_target, 2, "{name} modulates pitch");
+            assert!(patch.routes.iter().all(|route| route.dest != 4), "{name}");
+            let mut slot = Slot::default();
+            slot.enabled = true;
+            slot.select_factory_preset(ATMOS_START + i);
+            slot.set_step_rate(48);
+            slot.steps = [Step::default(); 16];
+            slot.steps[0] = Step { notes: [50, 57, 60, 65], gate_steps: 14 };
+            slot.macros = [0.52, 0.65, 0.77, 0.49];
+            let mut synth = Instrument::default();
+            let (mut mid, mut side, mut tail) = (0.0, 0.0, 0.0);
+            for block in 0..1200 {
+                let tick = f64::from(block * 64) * ticks_per_frame;
+                let mut bus = [0.0; 64];
+                synth.render(&bank, &slot, &mut bus, tick, ticks_per_frame, true);
+                for x in bus {
+                    let y = synth.spread(x, slot.macro_value(2)) as f32;
+                    assert!(x.abs() + y.abs() < 0.85, "{name}");
+                    // Measure after the slowest swell, before the gate closes at block 1056.
+                    if (850..1050).contains(&block) {
+                        mid += x * x;
+                        side += y * y;
+                    } else if block >= 1100 {
+                        tail += x * x;
+                    }
+                }
+            }
+            let rms = (mid / (200.0 * 64.0)).sqrt();
+            assert!((0.015..0.25).contains(&rms), "{name} RMS {rms}");
+            assert!((0.005..0.5).contains(&(side / mid)), "{name} stereo energy");
+            assert!(tail > 0.02 * mid, "{name} abrupt release");
         }
     }
 

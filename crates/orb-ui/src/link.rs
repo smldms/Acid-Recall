@@ -1050,6 +1050,9 @@ impl Link {
 }
 
 impl Link {
+    pub(crate) fn limiter_reduction_db(&self) -> f32 {
+        self.player.limiter_reduction_db()
+    }
     pub(crate) fn audio_load(&self)->f32{self.player.audio_load()}
     pub(crate) fn live_tick(&self)->u64{self.player.scene_tick()}
 }

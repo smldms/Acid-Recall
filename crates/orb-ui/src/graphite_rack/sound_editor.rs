@@ -4,7 +4,9 @@ use super::{ACID, App, BORDER, DIM, INK, Ui, egui};
 use crate::midi::MidiMenu;
 use crate::user_bank::{Sound, UserBank};
 use egui::{Color32, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
-use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START};
+use orb_engine::studio::acid_presets::{
+    ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
+};
 use orb_engine::studio::acid_synth::{LFO_DIVISIONS, Patch, Slot};
 use std::f32::consts::{PI, TAU};
 
@@ -313,18 +315,24 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
     let mut selected = None;
     let preset_id = target(row, "preset");
     Frame::new().fill(PANEL).inner_margin(Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
-        ui.columns(4, |columns| {
+        ui.columns(5, |columns| {
             for (column, (start, end, title)) in columns.iter_mut().zip([
                 (0, EXPERIMENTAL_START, "Factory"),
                 (EXPERIMENTAL_START, INDUSTRIAL_START, "Experimental"),
                 (INDUSTRIAL_START, RAW_START, "Industrial"),
-                (RAW_START, PRESETS.len(), "Raw"),
+                (RAW_START, ATMOS_START, "Raw"),
+                (ATMOS_START, PRESETS.len(), "Atmos"),
             ]) {
                 column.strong(title);
                 egui::ScrollArea::vertical().id_salt(("preset-bank", row, start))
                     .max_height(165.0).show(column, |ui| {
                         for (i, (name, _)) in PRESETS.iter().enumerate().take(end).skip(start) {
-                            if ui.selectable_label(slot.user_preset.is_empty() && usize::from(slot.preset) == i, *name)
+                            // Keep subcategories, but avoid repeating the bank title on every row.
+                            let label = name.strip_prefix(title)
+                                .and_then(|s| s.strip_prefix(" / ")).unwrap_or(name);
+                            let active = slot.user_preset.is_empty()
+                                && usize::from(slot.preset) == i;
+                            if ui.selectable_label(active, label)
                                 .midi_menu(ui, &preset_id).clicked() {
                                 selected = Some(i);
                             }
@@ -649,13 +657,20 @@ mod tests {
     fn primary_click_selects_factory_and_experimental_presets_in_edit_sound() {
         let ctx = egui::Context::default();
         let mut slot = Slot::default();
-        for index in [1, EXPERIMENTAL_START, RAW_START] {
+        for (index, label) in [
+            (1, PRESETS[1].0),
+            (EXPERIMENTAL_START, "Porcelain Rotor"),
+            (INDUSTRIAL_START, "PISTON"),
+            (RAW_START, "Borehole"),
+            (ATMOS_START, "Vault"),
+            (PRESETS.len() - 1, "Abyss"),
+        ] {
             let labels = panel_frame(&ctx, &mut slot, vec![]).0;
             let current = PRESETS[usize::from(slot.preset)].0;
             click(&ctx, &mut slot, position(&labels, current));
             let labels = panel_frame(&ctx, &mut slot, vec![]).0;
             assert!(labels.iter().any(|(s,_)| s == "Experimental"));
-            click(&ctx, &mut slot, position(&labels, PRESETS[index].0));
+            click(&ctx, &mut slot, position(&labels, label));
             assert_eq!(slot.patch, PRESETS[index].1);
             assert_eq!(usize::from(slot.preset), index);
             let labels = panel_frame(&ctx, &mut slot, vec![]).0;

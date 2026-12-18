@@ -82,7 +82,7 @@ impl App {
                 ui.painter().rect_stroke(
                     rect,
                     5.0,
-                    Stroke::new(1.0, ACID),
+                    Stroke::new(1.0, self.machine_colors(row).0),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -120,12 +120,21 @@ impl App {
             Rect::from_min_max(pos2(split, rect.top()), pos2(start - 5.0, rect.bottom()));
         let grid = Rect::from_min_max(pos2(start, rect.top()), rect.max);
         let key = |i| cell(grid, i, 16);
+        let accent = if row < 2 {
+            if self.studio.settings.synth_slots[row].editing_synth() {
+                SYN[row]
+            } else {
+                TB[row]
+            }
+        } else {
+            self.machine_colors(row).0
+        };
         for group in 0..4 {
             let beat = cell(grid, group, 4);
             ui.painter().hline(
                 beat.x_range(),
                 beat.top() - 2.0,
-                Stroke::new(1.0, if group == 0 { ACID } else { DIM }),
+                Stroke::new(1.0, if group == 0 { accent } else { DIM }),
             );
         }
         self.fit_voice(ui, row, rack, voices);
@@ -187,13 +196,14 @@ impl App {
                 ..rack
             };
             for (i, label) in DRUM_NAMES[row - 2].iter().enumerate() {
-                if button(
+                if accent_button(
                     ui,
                     rack,
                     cell(voices, i, 12),
                     (row, "instrument", i),
                     label,
                     inst == i,
+                    self.machine_colors(row).0,
                 )
                 .clicked()
                 {
@@ -212,13 +222,14 @@ impl App {
                     ""
                 };
                 let label = format!("{}{suffix}", i + 1);
-                if button(
+                if accent_button(
                     ui,
                     rack,
                     cell(voices, i, 8),
                     ("fit-lane", i),
                     &label,
                     self.studio.selected == i,
+                    SAMPLER,
                 )
                 .on_hover_text(format!("Lane {} · {}", i + 1, self.studio.names[i]))
                 .clicked()

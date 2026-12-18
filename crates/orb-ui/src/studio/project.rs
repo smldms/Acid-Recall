@@ -35,6 +35,10 @@ pub fn save_path(path: &Path) -> PathBuf {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Metadata {
+    /// Older projects used bypass as their default. The song still holds
+    /// the routing and device parameters, this only marks intentional bypass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) preserve_comp_bypass: bool,
     #[serde(default, skip_serializing_if="super::live_patterns::LivePatterns::is_default")]
     pub(crate) live_patterns: super::live_patterns::LivePatterns,
     #[serde(default,skip_serializing_if="crate::scenes::Bank::is_default")]
@@ -442,6 +446,7 @@ mod tests {
         }
         let project = Project {
             metadata: Metadata {
+                preserve_comp_bypass: false,
                 live_patterns: Default::default(),
                 scenes:Default::default(), macros:Default::default(),midi:Default::default(),
                 settings,

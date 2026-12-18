@@ -151,6 +151,120 @@ fn finish(app: &mut App, audio: &mut Audio, ctx: &Context) {
     }
 }
 
+fn check_comp(app: &mut App, audio: &mut Audio, route: u8, enabled: bool) {
+    let link = app.link.as_mut().unwrap();
+    link.sync(&mut app.panel);
+    audio.render_i16(&mut [0; CALL_FRAMES * 8]);
+    link.sync(&mut app.panel);
+    let frame = &audio.current_mut().frame;
+    assert_eq!(frame.devices.mixer.live.comp_id, route);
+    assert_eq!(frame.state.master_comp, route == 1);
+    assert_eq!(app.panel.comp_id, route);
+    assert_eq!(app.panel.toggle_on("comp.on"), enabled);
+}
+
+#[test]
+fn master_comp_starts_engaged_in_studio_only_and_new_restores_it() {
+    let (mut app, mut audio, _) = setup();
+    check_comp(&mut app, &mut audio, 0, true);
+    let standard = crate::session::open_bytes(&app.song_bytes().unwrap(), "plain.rbs").unwrap();
+    app.studio.modern = true;
+    app.start(None);
+    assert!(app.panel.toggle_on("master.comp") && app.panel.toggle_on("comp.on"));
+    check_comp(&mut app, &mut audio, 1, true);
+    app.panel.press("master.comp", 0.);
+    check_comp(&mut app, &mut audio, 0, true);
+    app.new_now();
+    check_comp(&mut app, &mut audio, 1, true);
+    assert!(!app.doc.modified);
+    app.adopt(Path::new("plain.rbs"), standard);
+    check_comp(&mut app, &mut audio, 0, true);
+}
+
+#[test]
+fn master_comp_upgrades_foundry_but_respects_bypass_and_channel_inserts() {
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demos/Foundry-140.recall");
+    app.open_now(&demo);
+    finish(&mut app, &mut audio, &ctx);
+    assert_eq!(app.doc.path.as_ref(), Some(&demo));
+    check_comp(&mut app, &mut audio, 1, true);
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("master.recall");
+    for (control, route, enabled) in [
+        ("comp.on", 1, false),
+        ("master.comp", 1, true),
+        ("master.comp", 0, true),
+        ("mixer4.comp", 5, true),
+    ] {
+        app.panel.press(control, 0.);
+        check_comp(&mut app, &mut audio, route, enabled);
+        app.save_to(&path);
+        finish(&mut app, &mut audio, &ctx);
+        assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+        app.new_now();
+        app.open_now(&path);
+        finish(&mut app, &mut audio, &ctx);
+        assert_eq!(app.doc.path.as_ref(), Some(&path));
+        check_comp(&mut app, &mut audio, route, enabled);
+    }
+}
+
+#[test]
+fn master_comp_ignores_legacy_scene_values_even_after_arming() {
+    let advance = |app: &mut App, audio: &mut Audio, due, route| {
+        for _ in 0..32 {
+            check_comp(app, audio, route, true);
+            if app.scene_ticks() >= due {
+                return;
+            }
+        }
+        panic!("scene boundary not reached");
+    };
+    let (mut app, mut audio, _) = setup();
+    app.studio.modern = true;
+    app.enable_master_comp();
+    app.studio_command(Command::Play);
+    check_comp(&mut app, &mut audio, 1, true);
+    let mut scene = app.capture_scene();
+    let legacy = [
+        ("mixer.comp_id", 5),
+        ("comp.on", 0),
+        ("comp.ratio", 127),
+        ("comp.threshold", 0),
+    ];
+    for (id, value) in legacy {
+        assert!(!scene.controls.contains_key(id));
+        scene.controls.insert(id.into(), value);
+    }
+    scene.controls.insert("mixer.pcf_id".into(), 3);
+    let due = app.scene_ticks() + 180;
+    app.arm_scene(&scene, due).unwrap();
+    app.panel.set_knob("comp.ratio", 600);
+    app.panel.set_knob("comp.threshold", 300);
+    let settings = |p: &Panel| [p.value("comp.ratio"), p.value("comp.threshold")];
+    let adjusted = settings(&app.panel);
+    advance(&mut app, &mut audio, due, 1);
+    assert_eq!(app.panel.pcf_id, 3, "the musical controls were recalled");
+    assert_eq!(settings(&app.panel), adjusted);
+
+    // A second queued scene must not re-enable a manual bypass either.
+    scene.controls.insert("mixer.comp_id".into(), 1);
+    let due = app.scene_ticks() + 180;
+    app.arm_scene(&scene, due).unwrap();
+    app.panel.press("master.comp", 0.);
+    advance(&mut app, &mut audio, due, 0);
+    app.apply_scene(&scene).unwrap();
+    check_comp(&mut app, &mut audio, 0, true);
+    assert_eq!(settings(&app.panel), adjusted);
+    scene.sanitize();
+    for (id, _) in legacy {
+        assert!(!scene.controls.contains_key(id));
+    }
+}
+
 #[test]
 fn unloading_can_be_undone_and_redone_with_the_original_pcm_and_warp_settings() {
     let (mut app, mut audio, ctx) = setup();
@@ -470,4 +584,41 @@ fn compact_compressor_and_reverb_buttons_have_independent_click_regions() {
     }
     assert_eq!(app.panel.comp_id, 2);
     assert_eq!(app.studio.settings.sends, [0.3, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn foundry_live_137_has_eight_playable_scenes_with_accented_909_and_sustained_pads() {
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demos/Foundry-Live-137.recall");
+    app.open_now(&path);
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    check_comp(&mut app, &mut audio, 1, true);
+    assert_eq!(app.panel.transport.tempo, 137_000);
+    assert!(app.studio.waves[..4].iter().all(Option::is_some));
+    assert!(app.scenes.bank.has_names());
+    assert_eq!(app.scenes.bank.snapshots().count(), 8);
+    let patterns = &app.link.as_ref().unwrap().patterns()[3];
+    for (i, scene) in app.scenes.bank.snapshots().enumerate() {
+        assert_eq!(scene.selected, [i as u8; 4]);
+        assert_eq!(scene.live_patterns, [i as u8; 3]);
+        assert_eq!(scene.controls["mixer4.mute"], i32::from(i != 4));
+        assert!(scene.controls["tr909.ac_level"] > 0);
+        assert_eq!(scene.patterns[3][1], 16);
+        assert_eq!(&patterns[i * 194..][..194], &scene.patterns[3][..194]);
+        for (n, step) in scene.patterns[3][2..194].chunks_exact(12).enumerate() {
+            assert_eq!(step[1] != 0, n % 4 == 0);
+            if step[1] != 0 {
+                assert_eq!(&step[..2], &[2, 2]);
+            }
+        }
+        let pad = &scene.settings.synth_slots[1];
+        assert!(pad.enabled && pad.sequence_enabled && (68..=73).contains(&pad.preset));
+        assert_eq!(pad.step_count(), 64);
+        for n in [0, 32] {
+            assert_eq!(pad.step(n).notes[0], 50);
+            assert!(pad.step(n).gate_steps >= 30);
+        }
+    }
 }

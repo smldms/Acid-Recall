@@ -80,6 +80,7 @@
 
 pub mod clock;
 pub mod output;
+mod master;
 mod pads;
 pub use pads::{PadGrid, PadStatus};
 
@@ -493,6 +494,7 @@ pub struct Audio {
     armed_scene:Option<Box<scene::Scene>>,
     was_running:bool,
     live_tick:f64,
+    master: master::Master,
     pad_bus: pads::Pads,
     midi_clock: clock::AudioClock,
     buffer_len: usize,
@@ -561,6 +563,7 @@ impl Player {
         let monitor=Arc::new(scene::Monitor::default());
         let mut audio = Audio {
             monitor: monitor.clone(), armed_scene:None, was_running:false,live_tick:0.,
+            master: Default::default(),
             pad_bus: pads::Pads::new(pad_control.clone()),
             midi_clock,
             buffer_len: CALL_FRAMES,
@@ -835,6 +838,7 @@ impl Audio {
         let offset = if mode == clock::OFF { self.frames as usize % CALL_FRAMES } else { 0 };
         let count = if mode == clock::OFF { quantum.min(CALL_FRAMES - offset) } else { 64 };
         self.buf[..2 * count].fill(0);
+        self.begin_master(count);
         let leaving_slave = self.midi_clock.was_slave() && mode != clock::SLAVE;
         if leaving_slave {
             if self.midi_clock.input.period > 0
@@ -875,23 +879,28 @@ impl Audio {
         }
         if self.faults() != faults {
             self.buf.fill(0);
+            self.master.mix[..2 * count].fill(0.0);
         }
-        // the preview player, after the song (`SafeSoundCallback` step 4)
-        if self.preview_on
-            && let Some(p) = &self.preview
-        {
-            let audio = p.sample.audio();
-            self.preview_pos = mix_preview(&mut self.buf[..2 * count], audio, self.preview_pos);
-            if self.preview_pos == audio.len() {
-                self.preview_on = false;
+        if self.master.modern {
+            self.finish_master(count, pad_tempo, pad_start);
+        } else {
+            // the preview player, after the song (`SafeSoundCallback` step 4)
+            if self.preview_on
+                && let Some(p) = &self.preview
+            {
+                let audio = p.sample.audio();
+                self.preview_pos = mix_preview(&mut self.buf[..2 * count], audio, self.preview_pos);
+                if self.preview_pos == audio.len() {
+                    self.preview_on = false;
+                }
             }
+            self.pad_bus.process(
+                &mut self.buf[..2 * count],
+                pad_tempo,
+                pad_start,
+                self.was_running,
+            );
         }
-        self.pad_bus.process(
-            &mut self.buf[..2 * count],
-            pad_tempo,
-            pad_start,
-            self.was_running,
-        );
         self.pos = 0;
         self.buffer_len = count;
         self.frames += count as u64;
@@ -1352,6 +1361,9 @@ impl Audio {
             .studio
             .as_ref()
             .map_or(Default::default(), |s| s.meter_readings());
+        if self.master.modern {
+            s.studio_meters[6..8].copy_from_slice(&self.master.meters.map(|m| m.reading()));
+        }
         s.sidechain_reduction = f.sidechain.reduction();
         s.sampler_meter = f
             .studio

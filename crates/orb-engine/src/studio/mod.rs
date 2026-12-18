@@ -7,10 +7,12 @@ pub mod acid_live;
 pub mod acid_presets;
 pub mod audio_file;
 mod bus;
+mod drive;
 pub use bus::SamplerBusSettings;
 pub mod convolution;
 pub mod drums;
 mod fft;
+pub mod limiter;
 pub mod meter;
 mod mp3;
 pub mod sampler;
@@ -134,6 +136,7 @@ pub struct Studio {
     pub settings: Box<Settings>,
     pub sampler: Sampler,
     sampler_bus: bus::Bus,
+    drives: [drive::Drive; 6],
     convolver: Box<Convolver>,
     previous: Option<Box<Convolver>>,
     pending: Option<Box<Convolver>>,
@@ -200,6 +203,7 @@ impl Studio {
             settings: Box::default(),
             sampler: Sampler::default(),
             sampler_bus: bus::Bus::default(),
+            drives: Default::default(),
             convolver,
             previous: None,
             pending: None,
@@ -446,7 +450,32 @@ impl Studio {
         )>,
         delay: &mut crate::frame::Block,
     ) {
-        for (i,buf) in self.sampler_bus.dry.iter_mut().enumerate(){self.dj_filters[i+4].run(buf,self.settings.filters[4],|s|s);}
+        self.route_sampler_for_model(distortion, delay, false);
+    }
+
+    pub(crate) fn route_sampler_for_model(
+        &mut self,
+        distortion: Option<(
+            &dyn crate::frame::InsertEffect,
+            &crate::frame::BlockContext<'_>,
+        )>,
+        delay: &mut crate::frame::Block,
+        vintage: bool,
+    ) {
+        for (i, buf) in self.sampler_bus.dry.iter_mut().enumerate() {
+            self.dj_filters[i + 4].run(buf, self.settings.filters[4], |s| s);
+        }
+        let distortion = if vintage {
+            // Discard the modern ramps when leaving that model. A later
+            // switch back with DIST off must start at exact bypass.
+            self.drives = Default::default();
+            distortion
+        } else {
+            if let Some((effect, _)) = distortion {
+                self.drive_sampler(effect.live());
+            }
+            None
+        };
         self.sampler_bus
             .route(self.settings.sampler_bus, distortion, delay, &mut self.send);
     }
@@ -459,7 +488,8 @@ impl Studio {
         self.meters.map(|m| m.reading())
     }
 
-    /// Every sample after native master compression/fader, immediately before int16 conversion.
+    /// Post-compressor/fader peaks at the input of the Studio output stage.
+    /// The live player meters its final mix again after previews, FX pads and limiting.
     pub fn meter_output(&mut self, left: &[f32; 64], right: &[f32; 64]) {
         for (c, bus) in [left, right].into_iter().enumerate() {
             for &sample in bus {

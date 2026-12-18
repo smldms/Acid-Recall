@@ -766,7 +766,10 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(ACID, egui::RichText::new("SAMPLER").strong());
+                        ui.colored_label(
+                            crate::graphite_rack::SAMPLER,
+                            egui::RichText::new("SAMPLER").strong(),
+                        );
                         ui.small("8 LANES / 64 BARS");
                         self.sampler_history_buttons(ui);
                         if ui.button("EDIT / ALL LANES").clicked() {
@@ -1096,13 +1099,11 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.colored_label(ACID, "MASTER");
                         let on = self.panel.toggle_on("master.comp");
-                        if ui
-                            .add(egui::Button::new("COMP").selected(on))
-                            .midi_menu(ui, "master.comp")
-                            .clicked()
-                        {
-                            self.panel.press("master.comp", 0.0);
-                        }
+                        let comp = ui.add(egui::Button::new("COMP").selected(on));
+                        self.master_comp_action(ui, comp);
+                        let on = self.master_limiter_enabled();
+                        let limit = ui.add(egui::Button::new("LIMIT").selected(on));
+                        self.master_limiter_action(limit);
                     });
                     let mut level = self.panel.fader("master.fader");
                     if ui

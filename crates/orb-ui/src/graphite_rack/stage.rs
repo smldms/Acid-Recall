@@ -373,6 +373,10 @@ impl App {
     fn full_card(&mut self, ui: &mut Ui, row: usize, area: Rect, width: f32) {
         let rect = Rect::from_min_size(area.min, vec2(width - 3.0, area.height()));
         frame(ui, rect);
+        let colors = self.machine_colors(row);
+        let mut rail = rect.shrink(2.0);
+        rail.set_width(2.0);
+        color_rail(ui, rail, colors);
         let hit = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0));
         if ui
             .interact(hit, egui::Id::unique(("fold", row)), Sense::click())
@@ -394,7 +398,7 @@ impl App {
             Align2::CENTER_CENTER,
             "−",
             FontId::proportional(19.0),
-            ACID,
+            colors.0,
         );
         let name = Rect::from_min_max(rect.min + vec2(0.0, 35.0), rect.max);
         self.name_control(ui, row, name);
@@ -403,11 +407,7 @@ impl App {
             Align2::CENTER_CENTER,
             ["A", "B", "808", "909", "SMP"][row],
             FontId::proportional(11.0),
-            if self.stage.fitted() || self.stage.isolated == Some(row) {
-                ACID
-            } else {
-                INK
-            },
+            colors.0,
         );
         let card = Rect::from_min_max(area.min + vec2(width, 0.0), area.max);
         if row == 4 {
@@ -550,6 +550,9 @@ impl App {
     fn activity(&self, ui: &Ui, row: usize, rect: Rect) {
         let t = self.panel.transport.position.max(0) as usize;
         let running = self.panel.transport.playing;
+        let (primary, secondary) = self.machine_colors(row);
+        let mut synth_hits = [false; 16];
+        let mut synth_play = None;
         let mut hits = [false; 16];
         let mut play = None;
         if row < 2 {
@@ -565,10 +568,15 @@ impl App {
             }
             if slot.enabled && slot.sequence_enabled {
                 let step = t / usize::from(slot.ticks_per_step()) % slot.step_count();
-                play.get_or_insert(step % 16);
-                for (idx, hit) in hits.iter_mut().enumerate() {
+                let (keys, cursor) = if secondary.is_some() {
+                    (&mut synth_hits, &mut synth_play)
+                } else {
+                    (&mut hits, &mut play)
+                };
+                *cursor = Some(step % 16);
+                for (idx, hit) in keys.iter_mut().enumerate() {
                     let offset = step / 16 * 16 + idx;
-                    *hit |= offset < slot.step_count()
+                    *hit = offset < slot.step_count()
                         && slot.step(offset).notes.iter().any(|&v| v > 0);
                 }
             }
@@ -602,19 +610,32 @@ impl App {
             }
         }
         let dx = rect.width() / 16.0;
-        for (i, hit) in hits.iter().enumerate() {
-            let color = if running && play == Some(i) {
-                INK
-            } else if *hit {
-                ACID
-            } else {
-                BORDER
-            };
-            let cell = Rect::from_min_size(
-                rect.min + vec2(i as f32 * dx, 0.0),
-                vec2(dx * 0.77, rect.height()),
-            );
-            ui.painter().rect_filled(cell, 1.0, color);
+        let draw = |rect: Rect, hits: [bool; 16], play: Option<usize>, accent: Color32| {
+            for (i, hit) in hits.iter().enumerate() {
+                let color = if running && play == Some(i) {
+                    INK
+                } else if *hit {
+                    accent
+                } else {
+                    BORDER
+                };
+                let cell = Rect::from_min_size(
+                    rect.min + vec2(i as f32 * dx, 0.0),
+                    vec2(dx * 0.77, rect.height()),
+                );
+                ui.painter().rect_filled(cell, 1.0, color);
+            }
+        };
+        // The TB and synth can have different lengths and subdivisions.
+        if let Some(color) = secondary {
+            let mut top = rect;
+            top.max.y = rect.center().y - 0.75;
+            let mut bottom = rect;
+            bottom.min.y = rect.center().y + 0.75;
+            draw(top, hits, play, primary);
+            draw(bottom, synth_hits, synth_play, color);
+        } else {
+            draw(rect, hits, play, primary);
         }
     }
 
@@ -688,11 +709,20 @@ impl App {
                 self.stage.cycle(row);
             }
         }
-        let name = Rect::from_min_max(
-            pos2(x + ctl + 5.0, band.top()),
+        let colors = self.machine_colors(row);
+        let accent = colors.0;
+        let plaque = Rect::from_min_max(
+            pos2(x + ctl + 3.0, band.top()),
             pos2(x + w * 0.20 - 3.0, band.bottom()),
         );
-        self.name_control(ui, row, name);
+        let tint = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22);
+        ui.painter().rect_filled(plaque, 3.0, tint);
+        let mut rail = plaque;
+        rail.set_width(5.0 * scale);
+        color_rail(ui, rail, colors);
+        let mut name = plaque;
+        name.min.x = rail.right() + 6.0 * scale;
+        self.name_control(ui, row, plaque);
         let (title, sub) = self.strip_labels(row);
         let text = ui.painter().with_clip_rect(name);
         let font = fitted_button_font(
@@ -708,14 +738,14 @@ impl App {
             Align2::LEFT_CENTER,
             &title,
             font,
-            INK,
+            accent,
         );
         text.text(
             name.left_center() + vec2(0.0, offset),
             Align2::LEFT_CENTER,
             sub,
             FontId::proportional((9.5 * scale).min(name.height() * 0.35)),
-            DIM,
+            Color32::from_rgb(181, 185, 183),
         );
 
         let dx = (w * 0.304) / 9.0;
@@ -742,13 +772,14 @@ impl App {
             } else {
                 "Select pattern"
             };
-            if button(
+            if accent_button(
                 ui,
                 rack,
                 key(k),
                 &id,
                 &label,
                 lit.is_some_and(|n| usize::from(n) + 1 == k),
+                accent,
             )
             .midi_menu(ui, &id)
             .on_hover_text(tip)
@@ -855,11 +886,31 @@ impl App {
         let mut dirty = false;
         if row < 2 {
             let slot = &mut self.studio.settings.synth_slots[row];
-            if button(ui, rack, cell(0), (row, "quick-tb"), "TB", slot.tb_active()).clicked() {
+            if accent_button(
+                ui,
+                rack,
+                cell(0),
+                (row, "quick-tb"),
+                "TB",
+                slot.tb_active(),
+                TB[row],
+            )
+            .clicked()
+            {
                 slot.tb_enabled = Some(!slot.tb_active());
                 dirty = true;
             }
-            if button(ui, rack, cell(1), (row, "quick-syn"), "SYN", slot.enabled).clicked() {
+            if accent_button(
+                ui,
+                rack,
+                cell(1),
+                (row, "quick-syn"),
+                "SYN",
+                slot.enabled,
+                SYN[row],
+            )
+            .clicked()
+            {
                 slot.set_synth_active(!slot.enabled);
                 dirty = true;
             }
@@ -1091,6 +1142,26 @@ impl App {
                 FontId::proportional(11.0 * scale),
                 ACID,
             );
+            if meter.width() >= 180.0 * scale {
+                let reduction = self.limiter_reduction_db();
+                let (text, color) = if self.master_limiter_enabled() {
+                    let color = if reduction > 0.05 {
+                        meter_color(-4.0)
+                    } else {
+                        DIM
+                    };
+                    (format!("LIMIT · GR {reduction:.1} dB"), color)
+                } else {
+                    ("LIMIT OFF".to_owned(), meter_color(-4.0))
+                };
+                ui.painter().text(
+                    meter.right_top(),
+                    Align2::RIGHT_TOP,
+                    text,
+                    FontId::proportional(10.0 * scale),
+                    color,
+                );
+            }
             for db in [-48, -36, -24, -12, -6, 0] {
                 let x = meter.right() + db as f32 / 60.0 * meter.width();
                 label(pos2(x, meter.bottom() - 5.0), &db.to_string(), 9.0, DIM);
@@ -1260,6 +1331,28 @@ mod tests {
     }
 
     #[test]
+    fn layer_colors_follow_the_audible_machines_and_not_the_editor() {
+        let mut app = App::new(Panel::new(), None);
+        let all = [TB[0], TB[1], SYN[0], SYN[1], TR_808, TR_909, SAMPLER];
+        for (i, c) in all.iter().enumerate() {
+            assert!(!all[..i].contains(c));
+        }
+        for row in 0..2 {
+            for edit_synth in [false, true] {
+                let slot = &mut app.studio.settings.synth_slots[row];
+                slot.edit_synth = Some(edit_synth);
+                slot.enabled = false;
+                slot.tb_enabled = Some(true);
+                assert_eq!(app.machine_colors(row), (TB[row], None));
+                app.studio.settings.synth_slots[row].enabled = true;
+                assert_eq!(app.machine_colors(row), (TB[row], Some(SYN[row])));
+                app.studio.settings.synth_slots[row].tb_enabled = Some(false);
+                assert_eq!(app.machine_colors(row), (SYN[row], None));
+            }
+        }
+    }
+
+    #[test]
     fn all_five_compact_strips_render_with_a_live_synth_and_sampler() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
@@ -1291,10 +1384,22 @@ mod tests {
                         _ => None,
                     })
                     .collect();
-                for label in ["TB-303 A", "ACID SYNTH B", "TR-808", "TR-909", "SAMPLER"] {
+                for (label, accent) in [
+                    ("TB-303 A", TB[0]),
+                    ("ACID SYNTH B", SYN[1]),
+                    ("TR-808", TR_808),
+                    ("TR-909", TR_909),
+                    ("SAMPLER", SAMPLER),
+                ] {
                     assert!(
                         labels.contains(&label),
-                        "{label} missing for {size:?}, live={live}"
+                        "{label} missing at {size:?}, live={live}"
+                    );
+                    assert!(
+                        output.shapes.iter().any(|s| matches!(&s.shape,
+                            egui::Shape::Rect(r) if r.fill == accent && r.rect.height() > 2.0 * r.rect.width()
+                        )),
+                        "{label} has no color rail at {size:?}, live={live}"
                     );
                 }
                 if live {

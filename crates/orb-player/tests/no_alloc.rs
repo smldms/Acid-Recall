@@ -711,3 +711,55 @@ fn cancel_scene_retires_every_queued_box_under_garbage_backpressure() {
     }
     assert_eq!(retired, count);
 }
+
+#[test]
+fn studio_master_limiter_covers_preview_and_fx_on_native_and_resampled_devices() {
+    use orb_engine::studio::{Studio, audio_file::Wave, convolution::Convolver, limiter::CEILING};
+    use std::sync::Arc;
+
+    for rate in [44_100, 48_000] {
+        let (mut player, audio) = Player::new(tables(), None);
+        let mut studio = Box::new(Studio::new(Box::new(Convolver::new(&[[0.0; 2]; 64]).unwrap())));
+        studio.settings.sampler_bus.gain = 2.0;
+        studio.settings.lanes[0].gain = 2.0;
+        studio.sampler.replace(
+            0,
+            Some(Box::new(Wave {
+                frames: (0..44_100)
+                    .map(|i| {
+                        let kick = if i % 240 < 120 { 1.0 } else { -1.0 };
+                        [kick, kick * 0.25]
+                    })
+                    .collect(),
+            })),
+        );
+        send(&mut player, Command::Studio(studio));
+        send(&mut player, Command::StudioAudition(0));
+        send(
+            &mut player,
+            Command::Preview(Box::new(Preview::new(Arc::new(Sample::from_audio(
+                &[i16::MAX; 8192],
+            ))))),
+        );
+        let mut output = Output::new(audio, 2, rate).unwrap();
+        let mut buffer = [0.0f32; 2 * CALL_FRAMES];
+        for mask in [0, 0, 0, 0x100, 0x400, 0x2000, 0x1000, 0x7f00] {
+            player.performance_pads(mask, if mask == 0 { 0.0 } else { 0.4 });
+            assert_eq!(armed(|| output.fill(&mut buffer)), 0);
+            let peak = buffer.iter().fold(0.0f32, |p, &x| p.max(x.abs()));
+            assert!(buffer.iter().all(|x| x.is_finite() && x.abs() <= CEILING));
+            if mask == 0 {
+                assert!(peak > 0.5, "unexpectedly quiet mix at {rate} Hz, peak {peak}");
+                assert!(player.limiter_reduction_db() > 0.1);
+                let meter = player.snapshot().studio_meters[6];
+                assert!(!meter.clip && meter.hold <= CEILING);
+            }
+        }
+        player.set_master_limiter(false);
+        assert_eq!(armed(|| output.fill(&mut buffer)), 0);
+        assert_eq!(player.limiter_reduction_db(), 0.0);
+        player.set_master_limiter(true);
+        assert_eq!(armed(|| output.fill(&mut buffer)), 0);
+        assert!(buffer.iter().all(|x| x.abs() <= CEILING));
+    }
+}

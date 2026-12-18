@@ -4,7 +4,10 @@ use crate::{
     link::{self, MixerTarget, ROW_DEVICES},
     model::Event,
 };
-use orb_engine::studio::{Settings, audio_file::Wave};
+use orb_engine::{
+    song::Device,
+    studio::{Settings, audio_file::Wave},
+};
 use orb_player::Command;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -60,15 +63,24 @@ impl Assets {
         entry.1
     }
 }
-fn controls() -> &'static std::collections::HashMap<String, (orb_engine::song::Device, u8)> {
-    static IDS: std::sync::OnceLock<
-        std::collections::HashMap<String, (orb_engine::song::Device, u8)>,
-    > = std::sync::OnceLock::new();
-    IDS.get_or_init(link::controls)
+// The output level and compressor (including insert routing) belong to the
+// live mixer. Never enqueue their current values either: the performer may
+// change them between arming a scene and hitting its quantized boundary.
+fn controls() -> &'static std::collections::HashMap<String, (Device, u8)> {
+    static IDS: std::sync::OnceLock<std::collections::HashMap<String, (Device, u8)>> =
+        std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        let mut ids = link::controls();
+        ids.retain(|_, (device, _)| *device != Device::Compressor);
+        ids
+    })
+}
+fn scene_mixer_target(id: &str) -> Option<MixerTarget> {
+    link::mixer_target(id)
+        .filter(|t| matches!(t, MixerTarget::Global(2) | MixerTarget::Channel(..)))
 }
 fn limit(id: &str) -> i32 {
     match id {
-        "mixer.comp_id" => 5,
         "mixer.pcf_id" => 4,
         "delay.steps" => 32,
         "pcf.pattern" => 54,
@@ -100,8 +112,7 @@ impl Snapshot {
         self.closed_hat = self.closed_hat.map(|v| v.min(127));
         self.controls.retain(|id, v| {
             *v = (*v).clamp(0, limit(id));
-            controls().contains_key(id)
-                || (id != "master.fader" && link::mixer_target(id).is_some())
+            controls().contains_key(id) || scene_mixer_target(id).is_some()
         });
         self.settings.drum_patterns = empty_tails();
         for (i, p) in self.patterns.iter_mut().enumerate() {
@@ -209,7 +220,6 @@ impl App {
             }
         }
         map.insert("mixer.pcf_id".into(), self.panel.pcf_id.into());
-        map.insert("mixer.comp_id".into(), self.panel.comp_id.into());
         Snapshot {
             settings: Settings {
                 drum_patterns: empty_tails(),
@@ -284,9 +294,9 @@ impl App {
                     ctrl,
                     value,
                 });
-            } else if let Some(t) = link::mixer_target(id) {
+            } else if let Some(t) = scene_mixer_target(id) {
                 match t {
-                    MixerTarget::Global(id @ (1 | 2)) => {
+                    MixerTarget::Global(id) => {
                         commands.push(Command::MixerGlobal { id, value })
                     }
                     MixerTarget::Channel(channel, field) => commands.push(Command::MixerChannel {
@@ -294,7 +304,6 @@ impl App {
                         field,
                         value,
                     }),
-                    _ => (),
                 }
             }
         }
@@ -319,9 +328,7 @@ impl App {
         self.studio.performance_macros = s.macros.clone();
         self.restore_crush();
         for (id, &value) in &s.controls {
-            if !controls().contains_key(id)
-                && (id == "master.fader" || link::mixer_target(id).is_none())
-            {
+            if !controls().contains_key(id) && scene_mixer_target(id).is_none() {
                 continue;
             }
             let value = value.clamp(0, limit(id));

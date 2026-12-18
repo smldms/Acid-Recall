@@ -3,7 +3,9 @@
 use super::{ACID, App, DIM, INK, NOTES, Rack, Ui, button, egui, fitted_button_font, mix_knob, paint_mix_knob};
 use crate::midi::MidiMenu;
 use crate::studio::midi::acid::{Domain, Field};
-use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START};
+use orb_engine::studio::acid_presets::{
+    ATMOS_START, EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS, RAW_START,
+};
 use orb_engine::studio::acid_synth::{PhraseLength, Slot};
 
 pub(super) const RATES: [(u16, &str); 5] = [
@@ -173,6 +175,9 @@ impl App {
                             } else if index == RAW_START {
                                 ui.separator();
                                 ui.strong("Raw");
+                            } else if index == ATMOS_START {
+                                ui.separator();
+                                ui.strong("Atmos");
                             }
                             if ui.selectable_label(index == preset && slot.user_preset.is_empty(), *name).clicked() {
                                 apply_preset(slot, index);

@@ -602,20 +602,13 @@ impl App {
     /// ([`App::new_now`]) both come here. Without a player there is nothing to load: the
     /// panel and the document are made new.
     fn fresh(&mut self) {
-        if self.link.is_none() {
-            self.panel = crate::model::Panel::new();
-            self.settle(
-                None,
-                rbs::Song::empty(),
-                None,
-                STANDARD.into(),
-                Kit::Standard,
-            );
-            return;
-        }
-        let samples = self.samples.clone();
         if let Some(link) = &mut self.link {
-            link.load_new(samples, &mut self.panel);
+            link.load_new(self.samples.clone(), &mut self.panel);
+        } else {
+            self.panel = crate::model::Panel::new();
+        }
+        if self.studio.modern {
+            self.enable_master_comp();
         }
         self.settle(
             None,
@@ -789,9 +782,12 @@ impl App {
             self.settings.sidechain.clone(),
             closed_hat_level,
         );
+        let limiter =
+            (self.studio.modern || studio.is_some()).then_some(self.master_limiter_enabled());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut r = Renderer::new(mods);
+            r.master_limiter = limiter;
             r.sidechain = sidechain;
             r.closed_hat_level = closed_hat_level;
             r.independent_hats = true;

@@ -298,13 +298,8 @@ impl SongDevice for Distortion {
     }
 }
 
-impl InsertEffect for Distortion {
-    /// Slot 15, 0x10010A50: nothing when disabled (the bus passes unchanged and the counter
-    /// stands).
-    fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
-        if self.live[ENABLED] == 0 {
-            return;
-        }
+impl Distortion {
+    fn observe_input(&mut self, bus: &Block, ctx: &BlockContext<'_>) {
         if self.counter & 15 == 0 {
             self.param_update(ctx.tables);
         }
@@ -314,6 +309,29 @@ impl InsertEffect for Distortion {
         if v > self.peak {
             self.peak = v;
         }
+    }
+}
+
+impl InsertEffect for Distortion {
+    fn studio_drive_controls(
+        &mut self,
+        routed: bool,
+        bus: &Block,
+        ctx: &BlockContext<'_>,
+    ) -> Option<[u8; 3]> {
+        if routed && self.live[ENABLED] != 0 {
+            self.observe_input(bus, ctx);
+        }
+        Some([self.live[ENABLED], self.live[AMOUNT], self.live[SHAPE]])
+    }
+
+    /// Slot 15, 0x10010A50: nothing when disabled (the bus passes unchanged and the counter
+    /// stands).
+    fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
+        if self.live[ENABLED] == 0 {
+            return;
+        }
+        self.observe_input(bus, ctx);
         self.gain_in = smooth(self.gain_in, self.target_in);
         self.gain_out = smooth(self.gain_out, self.target_out);
         if self.clip {

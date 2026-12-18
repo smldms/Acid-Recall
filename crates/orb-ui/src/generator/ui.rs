@@ -226,6 +226,53 @@ impl App {
         self.generate_with_pad(row, seed, Destination::BothTbsFromSelectedPad);
     }
 
+    /// A one-way, undoable arrangement. Neither TB is ever a destination.
+    pub(crate) fn sustained_pad_from_tbs(&mut self, row: usize) -> &'static str {
+        if row >= 2 || self.generator.layers[2 + row].locked {
+            return "Unlock the destination synth in the generator first.";
+        }
+        self.flush_generator_edits();
+        let slots = &self.studio.settings.synth_slots;
+        let riffs = (0..2)
+            .filter(|&i| slots[i].tb_active()
+                && self.panel.toggle_on(&format!("mixer{}.mute", i + 1))
+                && self.panel.toggle_on(&format!("pattern{}.on", i + 1))
+                && self.panel.value(&format!("mixer{}.level", i + 1)) != Some(0))
+            .map(|i| {
+                let bytes = self.generator_before(i, self.panel.rows[i].pattern);
+                let knob = self.panel.knob(["tb303_1.tune", "tb303_2.tune"][i]);
+                let tune = orb_engine::tb303::tune_semitones(crate::behavior::knob_send(knob) as u8);
+                Riff::new(&bytes, tune, if i == 0 { 4 } else { 3 })
+            })
+            .collect::<Vec<_>>();
+        if riffs.iter().all(Riff::silent) {
+            return "Enable a TB with notes and unmute its channel first.";
+        }
+        let slot = &mut self.studio.settings.synth_slots[row];
+        if slot.ticks_per_step() != slot.step_ticks {
+            return "Choose a step rate for this legacy phrase first.";
+        }
+        let pad = PadChange {
+            row,
+            length: PhraseLength::Bars(4),
+            ticks: 48,
+            old_grid: Some((slot.length, slot.step_ticks)),
+            before: (0..64).map(|i| slot.step(i)).collect(),
+            after: super::acid::sustained_pad(&self.generator.options, &riffs),
+        };
+        if pad.matches(slot) {
+            return "Already matched to the current TBs.";
+        }
+        slot.set_length(pad.length);
+        slot.set_step_rate(pad.ticks);
+        PadChange::write(slot, &pad.after);
+        self.studio.changed();
+        self.doc.modified = true;
+        self.generator.undo = Some(Undo { changes: vec![], pads: vec![pad], tuning: None });
+        self.flush_generator_edits();
+        "4 bars on steps 1 and 33. Undo Random restores the previous phrase."
+    }
+
     pub(crate) fn linked_chords_from_tbs(&mut self, row: usize) {
         if row >= 2 { return; }
         self.flush_generator_edits();
@@ -772,6 +819,50 @@ impl App {
 mod pad_tests {
     use crate::{app::App, model::Panel};
     use orb_engine::studio::acid_synth::{PhraseLength, Step};
+
+    #[test]
+    fn sustained_pad_follows_native_tuning_and_undo_preserves_the_original_grid() {
+        let mut app = App::new(Panel::new(), None);
+        let mut tb = vec![0; 98];
+        tb[1] = 7;
+        for (i, note) in [0, 0, 3, 0, 7, 0, 10].into_iter().enumerate() {
+            tb[2 + 6 * i] = note;
+        }
+        assert!(app.panel.replace_pattern(0, 0, tb.clone()));
+        app.panel.adopt("tb303_1.tune", 80); // C to D
+        app.panel.adopt("mixer1.mute", 1);
+        app.panel.adopt("mixer1.level", 100);
+        app.panel.adopt("pattern1.on", 1);
+        let other = app.panel.pattern_bytes(1);
+        let slot = &mut app.studio.settings.synth_slots[1];
+        slot.enabled = true;
+        slot.tb_enabled = Some(false);
+        slot.select_factory_preset(68);
+        slot.set_length(PhraseLength::Bars(8));
+        slot.set_step_rate(96);
+        *slot.step_mut(60) = Step { notes: [55, 62, 0, 0], gate_steps: 3 };
+        let original = slot.clone();
+        assert!(app.sustained_pad_from_tbs(1).starts_with("4 bars"));
+        let pad = &app.studio.settings.synth_slots[1];
+        assert_eq!(pad.length, PhraseLength::Bars(4));
+        assert_eq!(pad.step(0).notes, [50, 57, 60, 65]);
+        assert_eq!(pad.step(32).notes, [50, 57, 65, 72]);
+        assert_eq!(pad.step(0).gate_steps, 30);
+        assert_eq!(pad.step(60), Step::default());
+        assert_eq!(pad.patch, original.patch);
+        assert_eq!(app.panel.pattern_bytes(0), tb);
+        assert_eq!(app.panel.pattern_bytes(1), other);
+        assert!(app.sustained_pad_from_tbs(1).starts_with("Already"));
+        assert!(app.undo_random());
+        assert_eq!(app.studio.settings.synth_slots[1], original);
+        app.generator.layers[3].locked = true;
+        assert!(app.sustained_pad_from_tbs(1).starts_with("Unlock"));
+        app.generator.layers[3].locked = false;
+        app.panel.adopt("mixer1.mute", 0);
+        assert!(app.sustained_pad_from_tbs(1).starts_with("Enable"));
+        assert_eq!(app.studio.settings.synth_slots[1], original);
+        assert!(!app.can_undo_random());
+    }
 
     #[test]
     fn thinning_a_short_sequence_clears_slides_into_rests_at_the_seam() {

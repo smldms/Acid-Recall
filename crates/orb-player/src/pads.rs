@@ -259,6 +259,33 @@ fn limit(x: f32) -> f32 {
     }
 }
 
+// Keep the vintage int16 path byte-exact. Studio adds no quantization
+// or hard clipping between the engine, performance effects and limiter.
+pub(super) trait PadSample: Copy {
+    fn read(self) -> f32;
+    fn write(x: f32) -> Self;
+}
+
+impl PadSample for i16 {
+    fn read(self) -> f32 {
+        f32::from(self) / 32768.0
+    }
+
+    fn write(x: f32) -> Self {
+        (x * 32768.0).round() as i16
+    }
+}
+
+impl PadSample for f32 {
+    fn read(self) -> f32 {
+        if self.is_finite() { self } else { 0.0 }
+    }
+
+    fn write(x: f32) -> Self {
+        x
+    }
+}
+
 pub(super) struct Pads {
     control: Control,
     last_packet: u64,
@@ -448,12 +475,11 @@ impl Pads {
         }
         // Keep the kick out of the feedback paths. Band-limit new sends and
         // darken every successive crossing of the stereo feedback loop.
-        let mut send = ZERO;
-        for i in 0..2 {
-            self.send_low[i] += 0.031 * (x[i] - self.send_low[i]);
-            self.send_high[i] += 0.39 * (x[i] - self.send_low[i] - self.send_high[i]);
-            send[i] = self.send_high[i];
+        for (i, sample) in x.into_iter().enumerate() {
+            self.send_low[i] += 0.031 * (sample - self.send_low[i]);
+            self.send_high[i] += 0.39 * (sample - self.send_low[i] - self.send_high[i]);
         }
+        let send = self.send_high;
         if self.echo_frames == 0.0 {
             self.echo_frames = beat * 0.75;
             self.ghost_frames = beat * 1.25;
@@ -573,6 +599,16 @@ impl Pads {
     }
 
     pub fn process(&mut self, audio: &mut [i16], tempo: u32, start: f64, running: bool) {
+        self.process_samples(audio, tempo, start, running);
+    }
+
+    pub(super) fn process_samples<T: PadSample>(
+        &mut self,
+        audio: &mut [T],
+        tempo: u32,
+        start: f64,
+        running: bool,
+    ) {
         if running && !self.running {
             // Discard stopped previews and idle zeroes before the first roll.
             self.tape.valid = 0;
@@ -629,9 +665,9 @@ impl Pads {
         );
     }
 
-    fn span(
+    fn span<T: PadSample>(
         &mut self,
-        audio: &mut [i16],
+        audio: &mut [T],
         beat: f32,
         start: f64,
         step: f32,
@@ -667,8 +703,8 @@ impl Pads {
         let goal =
             std::array::from_fn::<_, 7, _>(|i| if mask & (1 << (8 + i)) != 0 { 1.0 } else { 0.0 });
         let initial_phase = start.rem_euclid(384.) as f32;
-        for (k, pair) in audio.chunks_exact_mut(2).enumerate() {
-            let dry = [pair[0] as f32 / 32768.0, pair[1] as f32 / 32768.0];
+        for (k, pair) in audio.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let dry = [pair[0].read(), pair[1].read()];
             let mut out = self.tape_sample(dry, mode);
             if !bypass {
                 let phase = (initial_phase + k as f32 * step) % 384.;
@@ -690,7 +726,7 @@ impl Pads {
                 slew(&mut self.attenuation, 0.0, 1.0 / 1764.0)
             };
             for i in 0..2 {
-                pair[i] = (out[i] * (1.0 - a) * 32768.0).round() as i16;
+                pair[i] = T::write(out[i] * (1.0 - a));
             }
         }
     }

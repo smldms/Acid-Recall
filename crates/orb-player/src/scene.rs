@@ -16,6 +16,8 @@ pub(super) struct Monitor {
     peak: AtomicU32,
     counts: [AtomicU64; 21],
     late: AtomicU64,
+    pub(super) limiter_mode: AtomicU32,
+    pub(super) limiter_loss: AtomicU32,
 }
 impl Monitor {
     pub(super) fn record(&self, frames: usize, rate: u32, elapsed: std::time::Duration) {
@@ -148,8 +150,7 @@ impl Audio {
                 * BLOCK;
         }
         if split > 0 {
-            self.current
-                .render_device_blocks(&mut self.buf[..2 * split], split, offset);
+            self.render_mix(0, split, offset);
         }
         if split < count {
             if let Some(mut pending) = self.armed_scene.take() {
@@ -162,11 +163,7 @@ impl Audio {
                 }
                 self.throw(Garbage::Scene(pending));
             }
-            self.current.render_device_blocks(
-                &mut self.buf[2 * split..2 * count],
-                count - split,
-                offset + split,
-            );
+            self.render_mix(split, count, offset + split);
         }
         self.live_tick = end;
         self.monitor.tick.store(end as u64, Relaxed);

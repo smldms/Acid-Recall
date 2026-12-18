@@ -20,6 +20,47 @@ const INK: Color32 = Color32::from_rgb(232, 234, 231);
 const DIM: Color32 = Color32::from_rgb(133, 138, 136);
 const FACE: Color32 = Color32::from_rgb(29, 31, 32);
 const BORDER: Color32 = Color32::from_rgb(54, 58, 57);
+// The identity strip follows the audible layer(s), independently of the editor in front.
+// Mute, solo, step accents and transport keep their existing status colors.
+const TB: [Color32; 2] = [ACID, Color32::from_rgb(78, 219, 193)];
+const SYN: [Color32; 2] = [
+    Color32::from_rgb(112, 189, 252),
+    Color32::from_rgb(191, 159, 255),
+];
+const TR_808: Color32 = Color32::from_rgb(250, 177, 83);
+const TR_909: Color32 = Color32::from_rgb(255, 123, 101);
+pub(crate) const SAMPLER: Color32 = Color32::from_rgb(244, 145, 200);
+
+impl App {
+    fn machine_colors(&self, row: usize) -> (Color32, Option<Color32>) {
+        match row {
+            0 | 1 => {
+                let slot = &self.studio.settings.synth_slots[row];
+                match (slot.tb_active(), slot.enabled) {
+                    (true, true) => (TB[row], Some(SYN[row])),
+                    (false, true) => (SYN[row], None),
+                    (false, false) if slot.editing_synth() => (SYN[row], None),
+                    _ => (TB[row], None),
+                }
+            }
+            2 => (TR_808, None),
+            3 => (TR_909, None),
+            _ => (SAMPLER, None),
+        }
+    }
+}
+
+fn color_rail(ui: &Ui, mut rect: Rect, (primary, secondary): (Color32, Option<Color32>)) {
+    if let Some(color) = secondary {
+        let middle = rect.center().y;
+        let mut bottom = rect;
+        bottom.min.y = middle + 0.5;
+        rect.max.y = middle - 0.5;
+        ui.painter().rect_filled(bottom, 1.0, color);
+    }
+    ui.painter().rect_filled(rect, 1.0, primary);
+}
+
 const ROWS: [(f32, f32); 4] = [
     (84.0, 168.0),
     (262.0, 168.0),
@@ -162,13 +203,25 @@ fn button(
     text: &str,
     selected: bool,
 ) -> egui::Response {
+    accent_button(ui, rack, rect, id, text, selected, ACID)
+}
+
+fn accent_button(
+    ui: &mut Ui,
+    rack: Rack,
+    rect: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    text: &str,
+    selected: bool,
+    accent: Color32,
+) -> egui::Response {
     let response = ui.interact(
         rect,
         egui::Id::unique(("graphite-button", id)),
         Sense::click(),
     );
     let fill = if selected {
-        ACID
+        accent
     } else if response.hovered() {
         Color32::from_rgb(62, 67, 63)
     } else {
@@ -178,12 +231,13 @@ fn button(
     ui.painter().rect_stroke(
         rect,
         3.0 * rack.scale,
-        Stroke::new(rack.scale, if selected { ACID } else { BORDER }),
+        Stroke::new(rack.scale, if selected { accent } else { BORDER }),
         egui::StrokeKind::Inside,
     );
     let compact = matches!(
         text,
         "COMP"
+            | "LIMIT"
             | "PCF"
             | "DIST"
             | "REV"
@@ -476,31 +530,43 @@ impl App {
 
     fn full_instrument(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32, h: f32) {
         rack.card(ui, rack.rect(14.0, y, 1030.0, h));
-        ui.painter().rect_filled(
-            rack.rect(14.0, y + 10.0, 3.0, h - 20.0),
-            rack.scale,
-            if self.panel.focus == row {
-                ACID
-            } else {
-                BORDER
-            },
-        );
+        let colors = self.machine_colors(row);
+        let width = if self.panel.focus == row { 4.0 } else { 1.5 };
+        color_rail(ui, rack.rect(14.0, y + 10.0, width, h - 20.0), colors);
         if row < 2 {
             let slot = &mut self.studio.settings.synth_slots[row];
             let letter = ["A", "B"][row];
             let mut changed = false;
             let tb = slot.tb_active();
             let tb_label = format!("TB {letter} {}", if tb { "ON" } else { "OFF" });
-            if button(ui, rack, rack.rect(26.0, y + 8.0, 55.0, 22.0),
-                (row, "activate-tb"), &tb_label, tb)
-                .on_hover_text("Activate or mute this TB-303 layer").clicked() {
+            if accent_button(
+                ui,
+                rack,
+                rack.rect(26.0, y + 8.0, 55.0, 22.0),
+                (row, "activate-tb"),
+                &tb_label,
+                tb,
+                TB[row],
+            )
+            .on_hover_text("Activate or mute this TB-303 layer")
+            .clicked()
+            {
                 slot.tb_enabled = Some(!tb);
                 changed = true;
             }
             let syn_label = format!("SYN {letter} {}", if slot.enabled { "ON" } else { "OFF" });
-            if button(ui, rack, rack.rect(84.0, y + 8.0, 63.0, 22.0),
-                (row, "activate-synth"), &syn_label, slot.enabled)
-                .on_hover_text("Activate or mute this AcidSynth layer").clicked() {
+            if accent_button(
+                ui,
+                rack,
+                rack.rect(84.0, y + 8.0, 63.0, 22.0),
+                (row, "activate-synth"),
+                &syn_label,
+                slot.enabled,
+                SYN[row],
+            )
+            .on_hover_text("Activate or mute this AcidSynth layer")
+            .clicked()
+            {
                 slot.set_synth_active(!slot.enabled);
                 changed = true;
             }
@@ -517,7 +583,7 @@ impl App {
                 self.doc.modified = true;
             }
         } else {
-            rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], INK);
+            rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], colors.0);
             rack.text(ui, 206.0, y + 19.0, 8.0, "RHYTHM COMPOSER", DIM);
         }
         self.rack_mixer(ui, rack, row, y);
@@ -715,36 +781,86 @@ impl App {
             ui,
             rack,
             "master.fader",
-            rack.rect(935.0, 40.0, 185.0, 12.0),
+            rack.rect(935.0, 40.0, 165.0, 12.0),
             false,
         );
-        let comp = self.panel.toggle_on("master.comp");
-        if button(
+        let comp = button(
             ui,
             rack,
-            rack.rect(1140.0, 25.0, 78.0, 29.0),
+            rack.rect(1111.0, 25.0, 52.0, 29.0),
             "master.comp",
             "COMP",
-            comp,
-        )
-        .midi_menu(ui, "master.comp")
-        .clicked()
+            self.panel.toggle_on("master.comp"),
+        );
+        self.master_comp_action(ui, comp);
+        let limit = button(
+            ui,
+            rack,
+            rack.rect(1169.0, 25.0, 52.0, 29.0),
+            "master.limiter",
+            "LIMIT",
+            self.master_limiter_enabled(),
+        );
+        self.master_limiter_action(limit);
+        if self.master_limiter_enabled() {
+            let reduction = self.limiter_reduction_db();
+            let mut strip = rack.rect(1169.0, 58.0, 52.0, 4.0);
+            ui.painter().rect_filled(strip, 1.0, BORDER);
+            if reduction > 0.05 {
+                strip.set_width(strip.width() * (reduction / 12.0).min(1.0));
+                ui.painter().rect_filled(strip, 1.0, meter_color(-4.0));
+                ui.ctx().request_repaint_after(crate::app::METER_FRAME);
+            }
+        }
+    }
+
+    pub(crate) fn master_comp_action(&mut self, ui: &mut Ui, response: egui::Response) {
+        if response
+            .midi_menu(ui, "master.comp")
+            .on_hover_text(
+                "Route the compressor to the master bus or bypass it. Recall keeps this setting.",
+            )
+            .clicked()
         {
             self.panel.press("master.comp", 0.0);
         }
     }
 
+    pub(crate) fn master_limiter_action(&mut self, response: egui::Response) {
+        if response
+            .on_hover_ui(|ui| {
+                ui.label("Stereo limiter · −1 dBFS sample peak · after FX pads");
+                ui.label("No added latency. Recall keeps this setting.");
+                if self.master_limiter_enabled() {
+                    ui.label(format!(
+                        "Gain reduction {:.1} dB · strip range 0–12 dB",
+                        self.limiter_reduction_db()
+                    ));
+                }
+            })
+            .clicked()
+        {
+            self.set_master_limiter(!self.master_limiter_enabled());
+        }
+    }
+
     fn rack_patterns(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32) {
+        let accent = if row < 2 {
+            TB[row]
+        } else {
+            self.machine_colors(row).0
+        };
         let section = format!("pattern{}", row + 1);
         for i in 0..8u8 {
             let id = format!("{section}.pattern{}", i + 1);
-            if button(
+            if accent_button(
                 ui,
                 rack,
                 rack.rect(28.0 + i as f32 * 22.5, y + 39.0, 20.0, 22.0),
                 &id,
                 &(i + 1).to_string(),
                 self.panel.rows[row].lit_button() == Some(i),
+                accent,
             )
             .midi_menu(ui, &id)
             .clicked()
@@ -754,13 +870,14 @@ impl App {
         }
         for (i, name) in ["A", "B", "C", "D"].into_iter().enumerate() {
             let id = format!("{section}.bank{name}");
-            if button(
+            if accent_button(
                 ui,
                 rack,
                 rack.rect(28.0 + i as f32 * 45.0, y + 67.0, 42.0, 20.0),
                 &id,
                 name,
                 self.panel.rows[row].bank as usize == i,
+                accent,
             )
             .midi_menu(ui, &id)
             .clicked()
@@ -1110,13 +1227,14 @@ impl App {
             } else {
                 self.panel.inst909
             };
-            if button(
+            if accent_button(
                 ui,
                 rack,
                 rack.rect(224.0 + i as f32 * 50.0, y + 202.0, 46.0, 18.0),
                 (row, "instrument", i),
                 name,
                 selected == i,
+                self.machine_colors(row).0,
             )
             .clicked()
             {
@@ -2083,37 +2201,77 @@ mod tests {
     }
 
     #[test]
-    fn master_compressor_is_visible_and_clickable_in_the_native_rack() {
-        let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        let mut app = App::new(Panel::new(), None);
-        app.studio.modern = true;
-        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, HEIGHT));
-        let position = Rack::fit(rect).rect(1140.0, 25.0, 104.0, 29.0).center();
-        assert!(!app.panel.toggle_on("master.comp"));
-        for pressed in [None, Some(true), Some(false)] {
-            let events = pressed.map_or_else(Vec::new, |pressed| {
-                vec![
-                    egui::Event::PointerMoved(position),
-                    egui::Event::PointerButton {
-                        pos: position,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::default(),
+    fn master_controls_are_independent_and_clickable_in_studio_and_performance() {
+        for (size, live) in [
+            (Vec2::new(WIDTH, HEIGHT), false),
+            (Vec2::new(860.0, 492.0), true),
+        ] {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            let mut app = App::new(Panel::new(), None);
+            app.studio.modern = true;
+            app.set_performance(live);
+            // Old projects may have a master route and a bypassed processor.
+            app.panel.adopt("mixer.comp_id", 1);
+            app.panel.adopt("comp.on", 0);
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let frame = |app: &mut App, events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
                     },
-                ]
-            });
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(rect),
-                    events,
-                    ..Default::default()
-                },
-                |ui| app.show(ui),
-            );
-            output.textures_delta.clear();
+                    |ui| app.show(ui),
+                );
+                out.textures_delta.clear();
+            };
+            let bounds = |id: &str| {
+                ctx.read_response(egui::Id::unique(("graphite-button", id)))
+                    .unwrap()
+                    .interact_rect
+            };
+            let click = |app: &mut App, id: &str| {
+                let pos = bounds(id).center();
+                for pressed in [true, false] {
+                    frame(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::default(),
+                            },
+                        ],
+                    );
+                }
+            };
+            frame(&mut app, vec![]);
+            let comp = bounds("master.comp");
+            let limit = bounds("master.limiter");
+            assert!(screen.contains_rect(comp) && screen.contains_rect(limit));
+            assert!(comp.right() < limit.left());
+            assert!(limit.right() < bounds("stage-fullscreen").left());
+            assert!(!app.panel.toggle_on("master.comp"));
+            assert!(app.master_limiter_enabled());
+            click(&mut app, "master.comp");
+            assert!(app.panel.toggle_on("master.comp") && app.panel.toggle_on("comp.on"));
+            assert!(app.master_limiter_enabled());
+            click(&mut app, "master.limiter");
+            assert!(!app.master_limiter_enabled());
+            assert!(app.panel.toggle_on("master.comp"));
+            click(&mut app, "master.comp");
+            assert!(!app.panel.toggle_on("master.comp") && !app.master_limiter_enabled());
+            click(&mut app, "master.limiter");
+            assert!(app.master_limiter_enabled());
         }
-        assert!(app.panel.toggle_on("master.comp"));
+    }
+
+    #[test]
+    fn sidechain_controls_stay_on_the_right() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, HEIGHT));
         for area in sidechain_areas(rect) {
             assert!(rect.contains_rect(area));
             assert!(area.left() > rect.center().x);

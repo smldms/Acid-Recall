@@ -10,22 +10,33 @@ fn render(row: usize, voice: usize) -> Vec<i16> {
 }
 
 fn render_mix(row: usize, voice: usize, settings: Option<Settings>) -> Vec<i16> {
-    render_with_inserts(row, voice, settings, false)
+    render_with_inserts(row, voice, settings, Inserts::Dry)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Inserts {
+    Dry,
+    FilterAndComp,
+    All,
+    AllVintage,
 }
 
 fn render_with_inserts(
     row: usize,
     voice: usize,
     settings: Option<Settings>,
-    inserts: bool,
+    inserts: Inserts,
 ) -> Vec<i16> {
     let mut engine = Engine::new(
         Arc::new(Tables::new()),
         Devices::implemented(Some(rbm::standard::builtin_samples())),
     );
     engine.mixer_channel(row as u8, 1, 100);
-    if inserts {
-        engine.mixer_channel(row as u8, 4, 1);
+    if inserts != Inserts::Dry {
+        if inserts == Inserts::AllVintage {
+            engine.set_vintage(1);
+        }
+        engine.mixer_channel(row as u8, 4, u8::from(inserts != Inserts::FilterAndComp));
         engine.device_param(Device::Distortion, 0, 1);
         engine.device_param(Device::Distortion, 1, 100);
         engine.device_param(Device::Distortion, 2, 64);
@@ -54,13 +65,14 @@ fn default_trims_preserve_original_drum_audio_with_and_without_inserts() {
     assert_eq!(Settings::default().drum_gain_db, [0.0; 2]);
     for row in [2, 3] {
         for voice in [1, 2, 8] {
-            for inserts in [false, true] {
+            // Only the Modern Studio distortion intentionally differs from the original insert.
+            for inserts in [Inserts::Dry, Inserts::FilterAndComp, Inserts::AllVintage] {
                 let legacy = render_with_inserts(row, voice, None, inserts);
                 let studio = render_with_inserts(row, voice, Some(Settings::default()), inserts);
                 assert!(legacy.iter().any(|&v| v != 0));
                 assert_eq!(
                     studio, legacy,
-                    "row {row}, voice {voice}, inserts {inserts}"
+                    "row {row}, voice {voice}, inserts {inserts:?}"
                 );
             }
         }
@@ -70,10 +82,12 @@ fn default_trims_preserve_original_drum_audio_with_and_without_inserts() {
 #[test]
 fn output_trim_scales_the_processed_signal_without_changing_insert_drive() {
     for row in [2, 3] {
-        let base = render_with_inserts(row, 1, Some(Settings::default()), true);
+        let base = render_with_inserts(row, 1, Some(Settings::default()), Inserts::All);
+        let original = render_with_inserts(row, 1, None, Inserts::All);
+        assert_ne!(base, original, "Modern Studio must use its own drive");
         let mut settings = Settings::default();
         settings.drum_gain_db[row - 2] = -6.0;
-        let trimmed = render_with_inserts(row, 1, Some(settings), true);
+        let trimmed = render_with_inserts(row, 1, Some(settings), Inserts::All);
         // Allow smoothing to settle; i16 conversion introduces at most one count of error.
         let gain = 10.0_f64.powf(-6.0 / 20.0);
         let mut peak = 0;

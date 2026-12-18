@@ -119,6 +119,8 @@ impl App {
         let mut open = true;
         let mut generate_chords = false;
         let mut generate_tbs = false;
+        let mut generate_pad = false;
+        let notice = id.with(("sustained-pad", row));
         egui::Window::new(format!("AcidSynth {} / Chord", ["A", "B"][row]))
             .id(egui::Id::unique(("chord-window", row))).open(&mut open).vscroll(true)
             .default_width(520.0).min_width(350.0).show(ui.ctx(), |ui| {
@@ -142,9 +144,14 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     generate_chords = ui.button("Chords from TBs")
                         .on_hover_text("Generate chords for this AcidSynth from both TB patterns. Hidden TB lines adapt to the result.").clicked();
+                    generate_pad = ui.button("4-bar pad from TBs")
+                        .on_hover_text("Replace this synth phrase with two sustained chords matched to active TB notes and tuning. Try an Atmos preset. Undo with Undo Random.").clicked();
                     generate_tbs = ui.button("TBs from chords")
                         .on_hover_text("Generate TB A and B from this chord phrase, including any TB hidden behind AcidSynth.").clicked();
                 });
+                if let Some(msg) = ui.ctx().data(|d| d.get_temp::<&'static str>(notice)) {
+                    ui.small(msg);
+                }
                 let total = slot.step_count();
                 index = index.min(total - 1);
                 let pages = total.div_ceil(16);
@@ -225,6 +232,12 @@ impl App {
             if !open { d.insert_temp(id, None::<usize>); }
         });
         if changed { self.studio.changed(); self.doc.modified = true; }
+        if generate_pad {
+            let msg = self.sustained_pad_from_tbs(row);
+            ui.ctx().data_mut(|d| d.insert_temp(notice, msg));
+        } else if !open || generate_chords || generate_tbs || changed {
+            ui.ctx().data_mut(|d| d.remove::<&'static str>(notice));
+        }
         if generate_chords { self.linked_chords_from_tbs(row); }
         if generate_tbs { self.linked_tbs_from_chords(row); }
         if let (Some(notes), Some(link)) = (audition, &mut self.link) {

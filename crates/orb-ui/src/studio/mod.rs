@@ -2,6 +2,7 @@
 
 mod editors;
 mod history;
+mod limiter;
 mod live_patterns;
 pub mod midi;
 pub mod project;
@@ -85,6 +86,7 @@ pub struct StudioUi {
     waveform_epoch: u64,
     pub(crate) context: Context,
     pub modern: bool,
+    pub(crate) limiter_bypassed: bool,
     pub sampler_open: bool,
     pub warp_editor: Option<usize>,
     pub reverb_open: bool,
@@ -128,6 +130,7 @@ impl Default for StudioUi {
             waveform_epoch: ASSET_EPOCH.fetch_add(1, Ordering::Relaxed),
             context: Context::default(),
             modern: false,
+            limiter_bypassed: false,
             sampler_open: false,
             warp_editor: None,
             reverb_open: false,
@@ -188,6 +191,7 @@ impl StudioUi {
     ) -> Option<Project> {
         Some(Project {
             metadata: Metadata {
+                preserve_comp_bypass: false,
                 live_patterns: self.live_patterns.clone(),
                 macros:self.performance_macros.clone(),scenes:Default::default(),midi:Default::default(),
                 settings: self.settings.clone(),
@@ -222,6 +226,19 @@ impl App {
         }
     }
 
+    /// Studio defaults travel behind the song load, without generating a
+    /// user edit or changing the vintage player's new-song constructor.
+    pub(crate) fn enable_master_comp(&mut self) {
+        self.panel.adopt("mixer.comp_id", 1);
+        self.panel.adopt("comp.on", 1);
+        self.studio_command(Command::MixerGlobal { id: 1, value: 1 });
+        self.studio_command(Command::DeviceParam {
+            device: orb_engine::song::Device::Compressor,
+            ctrl: 0,
+            value: 1,
+        });
+    }
+
     pub(crate) fn reset_studio(&mut self) {
         self.cancel_scene();
         self.scenes.reset(Default::default());
@@ -234,6 +251,7 @@ impl App {
         let modern = self.studio.modern;
         self.studio = StudioUi {
             modern,
+            limiter_bypassed: self.studio.limiter_bypassed,
             ..StudioUi::default()
         };
         self.set_project_midi(Default::default());
@@ -316,7 +334,16 @@ impl App {
                 Ok(Completed::Open(path, project, runtime)) => {
                     match crate::session::open_bytes(&project.song, &path.display().to_string()) {
                         Err(e) => self.studio.notice = Some(e),
-                        Ok(opened) => {
+                        Ok(mut opened) => {
+                            // Upgrade legacy Studio defaults before the first audio
+                            // block. Keep dedicated channel inserts and saved bypasses.
+                            if self.studio.modern
+                                && !project.metadata.preserve_comp_bypass
+                                && opened.engine.mixer.comp_id <= 1
+                            {
+                                opened.engine.mixer.comp_id = 1;
+                                opened.engine.comp.params[0] = 1;
+                            }
                             let settlement = self.settlement;
                             self.adopt(&path, opened);
                             if self.settlement == settlement {
@@ -469,6 +496,8 @@ impl App {
             return;
         };
         project.metadata.scenes = self.scenes.bank.clone();
+        project.metadata.preserve_comp_bypass =
+            self.panel.comp_id == 0 || !self.panel.toggle_on("comp.on");
         project.metadata.midi = self.project_midi();
         let path = project::save_path(path);
         let revision = self.studio.revision;

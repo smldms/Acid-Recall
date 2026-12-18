@@ -788,11 +788,13 @@ mod tests {
         s.request(&mut app, true);
         s.commit_pending(&mut app, 768);
         assert_eq!(app.studio.settings.return_gain, 0.23);
+        app.panel.press("master.comp", 0.);
         app.panel.transport.position = 770;
         s.return_temp(&mut app);
         assert_eq!(s.pending.as_ref().unwrap().due, 1536);
         s.commit_pending(&mut app, 1536);
         assert_eq!(app.studio.settings.return_gain, 0.72);
+        assert!(app.panel.toggle_on("master.comp"));
     }
 
     #[test]

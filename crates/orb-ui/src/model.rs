@@ -760,7 +760,7 @@ impl Panel {
             (_, "comp") if sec.starts_with("mixer") => {
                 self.comp_id as usize == index_of(sec, "mixer").unwrap_or(0) + 2
             }
-            ("master", "comp") => self.comp_id == 1,
+            ("master", "comp") => self.comp_id == 1 && self.toggle_on("comp.on"),
             _ => self.toggles.get(id).copied().unwrap_or(false),
         }
     }
@@ -811,8 +811,14 @@ impl Panel {
                 }
             }
             "master" if name == "comp" => {
-                self.comp_id = if self.comp_id == 1 { 0 } else { 1 };
+                // A project may route COMP to the master with the processor
+                // itself bypassed. One click must engage it in either case.
+                let enabled = self.toggle_on("comp.on");
+                self.comp_id = if self.comp_id == 1 && enabled { 0 } else { 1 };
                 self.set_event("mixer.comp_id", self.comp_id as i32);
+                if !enabled {
+                    self.flip("comp.on");
+                }
             }
             _ => {
                 if name == "on" {

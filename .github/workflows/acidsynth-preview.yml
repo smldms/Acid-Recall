@@ -71,6 +71,8 @@ jobs:
           $out = New-Item -ItemType Directory -Path acidsynth-preview
           Copy-Item target/release/OpenRB-338.exe "$out/ACID-RECALL-V2-Preview.exe"
           if (Test-Path assets/demos/Low-Orbit.recall) { Copy-Item assets/demos/Low-Orbit.recall "$out/Low-Orbit.recall" }
+          Copy-Item assets/demos/Foundry-Live-137.recall "$out/Foundry-Live-137.recall"
+          Copy-Item docs/Foundry-Live-137-FR.md "$out/Foundry-Live-137-FR.md"
           Copy-Item assets/demos/Foundry-140.recall "$out/Foundry-140.recall"
           Copy-Item docs/Foundry-140-Live-FR.md "$out/Foundry-140-Live-FR.md"
           Copy-Item assets/demos/Bunker-150.recall "$out/Bunker-150.recall"
@@ -89,7 +91,7 @@ jobs:
             $shot = "acidsynth-preview/$view.png"
             $flags = @('--size','1600x1000','--ppp','1','--screenshot',$shot)
             if ($view -like 'Foundry-*') {
-              $flags = @('--size','1366x768','--ppp','1','--screenshot',$shot,'assets/demos/Foundry-140.recall')
+              $flags = @('--size','1366x768','--ppp','1','--screenshot',$shot,'assets/demos/Foundry-Live-137.recall')
               if ($view -eq 'Foundry-Performance') { $flags += @('--studio-view','performance') }
             } elseif ($view -eq 'Low-Orbit') {
               $flags += 'assets/demos/Low-Orbit.recall'

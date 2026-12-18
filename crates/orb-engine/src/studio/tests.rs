@@ -209,11 +209,17 @@ fn actual_sampler_overload_reaches_the_preconversion_master_meter() {
     );
     studio.sampler.audition(0);
     let output = render_sampler(&mut engine, 12);
-    assert!(output.contains(&i16::MAX));
+    // Engine meters see the overload going into the limiter. A Studio
+    // export must still arrive at int16 conversion without clipping.
+    let ceiling = crate::frame::to_i16(limiter::CEILING);
+    assert!(output.contains(&ceiling));
+    assert!(output.iter().all(|s| s.unsigned_abs() <= ceiling as u16));
     let meters = engine.frame.studio.as_ref().unwrap().meter_readings();
     assert!(meters[4].clip && meters[5].clip);
     assert!(meters[6].clip && meters[7].clip);
     assert!(meters[6].hold > 1.0);
+    engine.master_limiter = Some(false);
+    assert!(render_sampler(&mut engine, 1).contains(&i16::MAX));
 }
 
 fn sampler_engine(bus: SamplerBusSettings, lane_send: f64) -> Engine {

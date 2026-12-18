@@ -316,6 +316,16 @@ pub trait ChannelDevice: SongDevice {
 pub trait InsertEffect: SongDevice {
     /// Slot 15 (0x100135C3): process a channel bus in place.
     fn process(&mut self, bus: &mut Block, ctx: &BlockContext);
+    /// Optional Studio drive. Read the native controls and meter the routed
+    /// input without applying the original distortion a second time.
+    fn studio_drive_controls(
+        &mut self,
+        _routed: bool,
+        _bus: &Block,
+        _ctx: &BlockContext<'_>,
+    ) -> Option<[u8; 3]> {
+        None
+    }
     /// Slot 14 (0x100138AC): process the master in place (only the compressor sits there).
     fn process_stereo(&mut self, _l: &mut Block, _r: &mut Block, _ctx: &BlockContext) {}
     /// Slot 16 (0x100130B2): the parameter update, run by every mixer update.
@@ -1037,8 +1047,13 @@ impl Frame {
             if let Some(w) = self.devices.channels[c].stack_word() {
                 self.stack_word = Some(w);
             }
+            // Run even an unrouted modern strip until its drive has faded.
+            let studio_drive = !self.vintage
+                && self.studio.as_mut().is_some_and(|studio| {
+                    studio.drive_channel(c, ch.routing.dist, &mut *self.devices.dist, bus, &ctx)
+                });
             let inserts = [
-                (ch.routing.dist, &mut self.devices.dist),
+                (ch.routing.dist && !studio_drive, &mut self.devices.dist),
                 (ch.routing.pcf, &mut self.devices.pcf),
                 (ch.routing.comp, &mut self.devices.comp),
             ];
@@ -1124,7 +1139,11 @@ impl Frame {
             });
             studio.prepare_sampler(self.seq.pos, advance, self.seq.globals.play != 0);
             ctx.stack_word = None;
-            studio.route_sampler(Some((&*self.devices.dist, &ctx)), &mut self.state.send);
+            studio.route_sampler_for_model(
+                Some((&*self.devices.dist, &ctx)),
+                &mut self.state.send,
+                self.vintage,
+            );
         }
         // 0x10013844: the native delay receives legacy channels and the optional sampler bus.
         ctx.stack_word = None;
@@ -1191,6 +1210,10 @@ pub enum Activation {
 pub struct Engine {
     pub frame: Frame,
     pub output: OutputState,
+    /// Optional UI override for offline rendering. Defaults to enabled for
+    /// Studio and disabled for original, bare-engine renders.
+    pub master_limiter: Option<bool>,
+    limiter: crate::studio::limiter::Limiter,
     /// `unk_100E012C`, `unk_100F012C`: the float output of the current call.
     out: [Box<[f32; MAX_FRAMES]>; 2],
     /// Not in the original: the render calls that ended in a [`Fault`].
@@ -1239,6 +1262,8 @@ impl Engine {
         Engine {
             frame,
             output: state.output,
+            master_limiter: None,
+            limiter: Default::default(),
             out: [zero_buf(), zero_buf()],
             fault: None,
             refused: None,
@@ -1402,7 +1427,39 @@ impl Engine {
         self.render_from_offset(buf, n, offset);
     }
 
+    /// Interleaved float mix for Studio playback. Keep full headroom until
+    /// the player adds preview audio, applies FX pads and limits the master.
+    pub fn render_device_f32(&mut self, buf: &mut [f32], n: usize, offset: usize) {
+        debug_assert!(offset.is_multiple_of(BLOCK) && n.is_multiple_of(BLOCK));
+        debug_assert!(offset + n <= export::REALTIME_FRAMES);
+        let count = self.render_source(n, offset);
+        let [ol, or] = &self.out;
+        for i in 0..count {
+            buf[2 * i] = ol[i];
+            buf[2 * i + 1] = or[i];
+        }
+    }
+
     fn render_from_offset(&mut self, buf: &mut [i16], n: usize, offset: usize) {
+        let count = self.render_source(n, offset);
+        let [ol, or] = &self.out;
+        let enabled = self.master_limiter.unwrap_or(self.frame.studio.is_some());
+        self.limiter.set_enabled(enabled);
+        if enabled {
+            for i in 0..count {
+                let [l, r] = self.limiter.process([ol[i], or[i]]);
+                buf[2 * i] = to_i16(l);
+                buf[2 * i + 1] = to_i16(r);
+            }
+        } else {
+            for i in 0..count {
+                buf[2 * i] = to_i16(ol[i]);
+                buf[2 * i + 1] = to_i16(or[i]);
+            }
+        }
+    }
+
+    fn render_source(&mut self, n: usize, offset: usize) -> usize {
         let n = n.min(MAX_FRAMES);
         // 0x10013A5E: the song's try-lock, before the leftover and the first block
         if offset == 0 {
@@ -1448,7 +1505,7 @@ impl Engine {
                     calls: 0,
                 });
                 r.calls += 1;
-                return;
+                return 0;
             }
             if !whole {
                 break;
@@ -1467,10 +1524,7 @@ impl Engine {
                 lo[..k].fill(GUARD);
             }
         }
-        for i in 0..n {
-            buf[2 * i] = to_i16(ol[i]);
-            buf[2 * i + 1] = to_i16(or[i]);
-        }
+        n
     }
 
     /// Song msg 35 `{1,0}` (`sub_1001E100`).

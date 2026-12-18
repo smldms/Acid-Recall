@@ -263,6 +263,7 @@ pub trait ChannelDevice: SongDevice {
         100
     }
     /// Optional extension: the number of kick triggers, for the default sidechain tool.
+    fn kick_stem(&self) -> Option<&Block> { None }
     fn kick_count(&self) -> u64 {
         0
     }
@@ -969,6 +970,7 @@ impl Frame {
         self.state.counter = self.state.counter.wrapping_add(1);
         if let Some(studio) = &mut self.studio {
             studio.begin();
+            studio.set_rumble_tempo(self.seq.globals.tempo as f32 * 0.001);
         }
         let drum_before: [[u64; 12]; 2] = if self.studio.is_some() {
             std::array::from_fn(|d| {
@@ -1007,6 +1009,11 @@ impl Frame {
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             self.devices.channels[c].process(bus, &ctx);
             if let Some(studio) = &mut self.studio {
+                if c >= 2 && audible[c - 2]
+                    && let Some(stem) = self.devices.channels[c].kick_stem()
+                {
+                    studio.kick_stem(c - 2, stem);
+                }
                 studio.synth_channel(c, bus, start_tick, advance, self.seq.globals.play != 0);
             }
             // the word the audio slot leaves at its esp0 - 0x1C (the 303s leave the slot as it

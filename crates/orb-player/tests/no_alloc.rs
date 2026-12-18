@@ -547,3 +547,77 @@ fn the_callback_crates_hold_no_lock() {
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+#[test]
+fn live_pad_gestures_are_allocation_free() {
+    let (player, mut audio) = Player::new(tables(), None);
+    let mut buffer = [0; 2 * CALL_FRAMES];
+    assert_eq!(armed(|| {
+        for mask in [0u16,1,2,4,8,16,32,64,128,0x7f00,0xffff,0] {
+            player.performance_pads(mask, 0.25);
+            audio.render_i16(&mut buffer);
+        }
+    }),0);
+}
+
+#[test]
+fn kick_return_sweeps_and_source_changes_allocate_nothing() {
+    use orb_engine::studio::{Studio, convolution::Convolver, rumble::PRESETS};
+
+    let mut studio = Studio::new(Box::new(Convolver::new(&[[0.0; 2]; 64]).unwrap()));
+    let mut peak = 0.0_f32;
+    let events = armed(|| {
+        for block in 0..256 {
+            studio.begin();
+            let rumble = &mut studio.settings.rumble;
+            rumble.enabled = block < 224;
+            rumble.values = PRESETS[block / 32].1;
+            rumble.source = (block / 16 % 3) as u8;
+            rumble.sync = block % 2 == 0;
+            studio.set_rumble_tempo(135.0 + (block % 26) as f32);
+            if block % 32 == 0 {
+                studio.kick_stem(0, &[0.5; 64]);
+                studio.kick_stem(1, &[0.7; 64]);
+            }
+            let mut left = [0.0; 64];
+            let mut right = left;
+            studio.mix(&mut left, &mut right);
+            for sample in left.into_iter().chain(right) {
+                peak = peak.max(sample.abs());
+            }
+        }
+    });
+    assert!(peak > 0.0);
+    assert_eq!(events, 0);
+}
+
+#[test]
+fn recall_crosses_the_requested_bar_without_heap_activity_or_transport_reset() {
+    use orb_engine::studio::{Studio,convolution::Convolver,Settings};
+    let (mut player, mut audio)=Player::new(tables(),Some(samples()));
+    send(&mut player,Command::Studio(Box::new(Studio::new(Box::new(Convolver::new(&[[0.;2];64]).unwrap())))));
+    send(&mut player,Command::Tempo(158000));
+    send(&mut player,Command::Play);
+    let mut buf=[0;2*CALL_FRAMES];
+    assert_eq!(render(&mut audio,&mut buf,1),0);
+    let mut s=Box::<Settings>::default();
+    s.filters[0]=750;
+    let cmd=vec![Command::StudioSettings(s),Command::Pattern{device:orb_engine::song::Device::Tb303_1,pattern:0,bytes:{let mut p=vec![0;98];p[1]=16;p.into()}}];
+    assert!(player.schedule_scene(768,cmd));
+    for _ in 0..1000{
+        let at=player.scene_tick();
+        assert_eq!(render(&mut audio,&mut buf,1),0);
+        let filter=audio.current().frame.studio.as_ref().unwrap().settings.filters[0];
+        let now=player.scene_tick();
+        if now>=768{
+            assert!(at<768);
+            assert_eq!(filter,750);
+            assert_eq!(audio.current().frame.seq.globals.tempo,158000);
+            assert!(audio.current().playing());
+            assert!(player.collect_garbage()>=3);
+            return
+        }
+        assert_eq!(filter,500);
+    }
+    panic!("clock did not reach bar two");
+}

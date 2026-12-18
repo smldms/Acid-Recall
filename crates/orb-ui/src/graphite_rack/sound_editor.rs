@@ -4,7 +4,7 @@ use super::{ACID, App, BORDER, DIM, INK, Ui, egui};
 use crate::midi::MidiMenu;
 use crate::user_bank::{Sound, UserBank};
 use egui::{Color32, Frame, Margin, Pos2, RichText, Sense, Stroke, Vec2};
-use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, PRESETS};
+use orb_engine::studio::acid_presets::{EXPERIMENTAL_START, INDUSTRIAL_START, PRESETS};
 use orb_engine::studio::acid_synth::{LFO_DIVISIONS, Patch, Slot};
 use std::f32::consts::{PI, TAU};
 
@@ -311,10 +311,11 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
     let mut selected = None;
     let preset_id = target(row, "preset");
     Frame::new().fill(PANEL).inner_margin(Margin::same(8)).corner_radius(4.0).show(ui, |ui| {
-        ui.columns(2, |columns| {
+        ui.columns(3, |columns| {
             for (column, (start, end, title)) in columns.iter_mut().zip([
                 (0, EXPERIMENTAL_START, "Factory"),
-                (EXPERIMENTAL_START, PRESETS.len(), "Experimental"),
+                (EXPERIMENTAL_START, INDUSTRIAL_START, "Experimental"),
+                (INDUSTRIAL_START, PRESETS.len(), "Industrial"),
             ]) {
                 column.strong(title);
                 egui::ScrollArea::vertical().id_salt(("preset-bank", row, start))
@@ -338,6 +339,7 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
             for e in &bank.entries {
                 if ui.selectable_label(slot.user_preset == e.name, e.name.as_str()).clicked() {
                     e.sound.recall(slot, &e.name);
+                    if let Some(pins) = &e.pins { bank.pins[row].clone_from(pins); }
                     bank.names[row] = e.name.clone();
                     bank.confirm[row] = None;
                     recalled = true;
@@ -349,6 +351,20 @@ fn preset_browser(ui: &mut Ui, row: usize, slot: &mut Slot, bank: &mut UserBank)
                 bank.confirm[row] = None;
             }
             if ui.button("Save to USER").clicked() { bank.save(row, slot, false); }
+            if ui.button("Duplicate").clicked() { bank.duplicate(row, slot); }
+            if ui.button("Rename").clicked() { bank.rename(row, slot); }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut bank.transfer).hint_text("Full path to sound.toml"));
+            if ui.button("Export").clicked() {
+                bank.notice = None;
+                bank.error = bank.export(row, slot).err();
+            }
+            if ui.button("Import").clicked() {
+                bank.notice = None;
+                bank.error = bank.import(row, slot).err();
+            }
+            if let Some(msg) = &bank.notice { ui.small(msg); }
         });
         if let Some(old) = &bank.confirm[row] {
             let prompt = format!("Replace {}?", old.name);
@@ -383,7 +399,7 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
             (PRESETS[current].0, PRESETS[current].1 != slot.patch)
         } else {
             let saved = bank.entries.iter().find(|e| e.name == slot.user_preset);
-            (slot.user_preset.as_str(), saved.is_none_or(|e| e.sound != Sound::capture(slot)))
+            (slot.user_preset.as_str(), saved.is_none_or(|e| e.sound != Sound::capture(slot) || e.pins.as_ref().is_some_and(|pins| pins != &bank.pins[row])))
         };
         let suffix = if edited { " *" } else { "" };
         let preset_id = target(row, "preset");
@@ -400,10 +416,11 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
         preset_browser(ui, row, slot, bank);
     }
     ui.add_space(5.0);
+    let sounding = std::array::from_fn(|i|slot.macro_value(i));
     let p = &mut slot.patch;
     ui.columns(2, |cols| {
         module(&mut cols[0], "OSCILLATORS", TEAL, |ui| {
-            oscillator_graph(ui, p, slot.macros);
+            oscillator_graph(ui, p, sounding);
             modes(ui, "ENGINE", &target(row, "osc_mode"), &mut p.osc_mode, &["Blend", "Ring", "Phase mod", "FM4", "Sync Fold"]);
             match p.osc_mode {
                 3 => {
@@ -493,6 +510,42 @@ fn patch_panel(ui: &mut Ui, slot: &mut Slot, row: usize, bank: &mut UserBank) ->
             });
         });
     });
+    ui.collapsing("Voice, macro ranges and main panel", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut p.mono, "Mono");
+            ui.add(egui::Slider::new(&mut p.glide, 0.0..=1.0).text("Glide"))
+                .midi_menu(ui, &target(row, "glide"));
+            ui.checkbox(&mut p.compensated, "Drive compensation + mono bass");
+        });
+        for (i,key) in ["Timbre", "Movement", "Width", "Space"].into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(key);
+                let [lo, hi] = &mut p.macro_ranges[i];
+                ui.add(egui::Slider::new(lo, 0.0..=1.0).text("Min"));
+                ui.add(egui::Slider::new(hi, 0.0..=1.0).text("Max"));
+                ui.monospace(format!("{:.0}%", (*lo + (*hi - *lo) * slot.macros[i]) * 100.0));
+            });
+        }
+        let pins = &mut bank.pins[row];
+        for i in 0..pins.len() {
+            let mut remove = false;
+            ui.horizontal(|ui| {
+                ui.label(format!("{:02}", i+1));
+                if ui.small_button("Up").clicked() && i > 0 { pins.swap(i,i-1); }
+                if ui.small_button("Down").clicked() && i+1 < pins.len() { pins.swap(i,i+1); }
+                egui::ComboBox::from_id_salt(("pin",row,i)).selected_text(&pins[i]).show_ui(ui, |ui| {
+                    for field in crate::studio::midi::acid::FIELDS {
+                        if !pins.iter().any(|k| k == field.id) &&
+                            ui.selectable_label(false,field.label).clicked() {
+                            pins[i] = field.id.into();
+                        }
+                    }
+                });
+                remove = ui.small_button("Remove").clicked();
+            });
+            if remove { pins.remove(i); break; }
+        }
+    });
     matrix(ui, row, &mut slot.patch);
     (before != slot.patch || initial_macros != slot.macros || initial_preset != slot.preset || initial_name != slot.user_preset, audition)
 }
@@ -503,14 +556,27 @@ impl App {
         let mut changed = false;
         let mut audition = false;
         self.user_bank.configure(self.settings.file.as_deref());
+        self.user_bank.pins[row] = self.studio.main_panel.layout(row).to_vec();
         let slot = &mut self.studio.settings.synth_slots[row];
         egui::Window::new(format!("AcidSynth {} / Sound editor", ["A","B"][row]))
             .open(&mut open).default_width(690.0).default_height(700.0).min_width(540.0).vscroll(true)
             .show(ui.ctx(), |ui| {
                 ui.visuals_mut().selection.bg_fill = Color32::from_rgb(56, 74, 71);
                 ui.visuals_mut().selection.stroke = Stroke::new(1.0, TEAL);
+                let amount = self.panel.synth_modulation[row];
+                ui.horizontal(|ui| {
+                    ui.monospace(format!("LFO {:+.1}%", amount * 100.0));
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(132.0, 7.0), Sense::hover());
+                    let c = r.center();
+                    ui.painter().rect_filled(r, 1.0, SCREEN);
+                    ui.painter().line_segment([c, c + Vec2::new(amount * 65.0, 0.0)], Stroke::new(4.0, LILAC));
+                });
                 (changed, audition) = patch_panel(ui, slot, row, &mut self.user_bank);
             });
+        if self.studio.main_panel.layout(row) != self.user_bank.pins[row].as_slice() {
+            self.studio.main_panel.set_layout(row, self.user_bank.pins[row].clone());
+            changed = true;
+        }
         if audition {
             self.audition_acid_patch(row);
         }

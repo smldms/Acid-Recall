@@ -132,6 +132,7 @@ pub struct Tr808 {
     independent_hats: bool,
     /// Optional sidechain event bookkeeping; independent of the original DSP state.
     kicks: u64,
+    kick_audio: Block,
     /// Logical instrument hits, indexed by the native pattern column (0 is accent).
     triggers: [u64; 12],
     /// `+4` (CDevice): the tick of the bar the pattern started at (song mode).
@@ -192,6 +193,7 @@ impl Tr808 {
             extended_origin: 0,
             independent_hats: false,
             kicks: 0,
+            kick_audio: [0.0; 64],
             triggers: [0; 12],
             pat_start: 0,
             params: DEFAULT_PARAMS,
@@ -565,6 +567,7 @@ impl ChannelDevice for Tr808 {
     fn set_independent_hats(&mut self, independent: bool) {
         self.independent_hats = independent;
     }
+    fn kick_stem(&self) -> Option<&Block> { Some(&self.kick_audio) }
     fn kick_count(&self) -> u64 {
         self.kicks
     }
@@ -614,6 +617,8 @@ impl ChannelDevice for Tr808 {
         let [a, b, cy] = &mut self.filter;
         a.process(bus);
         b.process(bus);
+        // Both BD filter tails have rendered. No snare, tom or cymbal yet.
+        self.kick_audio = *bus;
         self.dual.process(bus);
         for v in &mut self.pitched {
             v.process(bus);

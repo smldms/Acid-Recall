@@ -416,10 +416,25 @@ struct Undo {
     pads: Vec<acid::PadChange>,
 }
 
+/// Per-layer constraints for the live generator. Density scales the global activity.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Layer {
+    pub locked: bool,
+    pub density: u8,
+    pub octave: i8,
+}
+
+impl Default for Layer {
+    fn default() -> Self { Self { locked: false, density: 100, octave: 0 } }
+}
+
 pub struct Generator {
+    /// TB A, TB B, SYN A, SYN B
+    pub layers: [Layer; 4],
+    pub answer_accents: bool,
     pub open: bool,
     pub options: Options,
-    seed: u64,
+    pub(crate) seed: u64,
     undo: Option<Undo>,
     notice: Option<String>,
 }
@@ -432,6 +447,8 @@ impl Default for Generator {
         Self {
             open: false,
             options: Options::default(),
+            layers: [Layer::default(); 4],
+            answer_accents: true,
             seed,
             undo: None,
             notice: None,

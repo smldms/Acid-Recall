@@ -433,8 +433,14 @@ fn compact_compressor_and_reverb_buttons_have_independent_click_regions() {
         output.textures_delta.clear();
     };
     draw(Vec::new());
-    for x in [966.5, 1010.5] {
-        let pos = egui::pos2(x * crate::graphite_rack::WIDTH / 1280.0, 183.5);
+    // Resolve the live hit areas after the fixed Recall Unit and folding rail.
+    let route = |i: usize| ctx.read_response(egui::Id::unique(("graphite-button", (0usize, "route", i))))
+        .expect("first strip route must be visible").interact_rect;
+    let buttons = [route(2), route(3)];
+    assert!(!buttons[0].intersects(buttons[1]));
+    for target in buttons {
+        assert!(target.is_positive());
+        let pos = target.center();
         for pressed in [true, false] {
             draw(vec![
                 egui::Event::PointerMoved(pos),

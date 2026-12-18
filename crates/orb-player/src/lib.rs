@@ -80,6 +80,7 @@
 
 pub mod clock;
 pub mod output;
+mod pads;
 
 use std::sync::Arc;
 
@@ -323,6 +324,7 @@ impl ModSwap {
 
 /// What the callback hands back to the UI thread to be dropped there.
 pub enum Garbage {
+    Scene(Box<scene::Scene>),
     Studio(Box<orb_engine::studio::Studio>),
     StudioSettings(Box<orb_engine::studio::Settings>),
     AcidSound(Box<orb_engine::studio::AcidSound>),
@@ -372,6 +374,7 @@ pub struct Snapshot {
     pub studio_meters: [orb_engine::studio::meter::Reading; 8],
     /// Sampler stereo bus peaks after its global fader/insert, before the master fader.
     pub sampler_meter: [u8; 2],
+    pub synth_modulation: [f32; 2],
     pub sampler_playheads: [Option<orb_engine::studio::sampler::Playhead>; 8],
     pub closed_hat_level: u8,
     /// Current TB gain reductions, in percent, from the optional sidechain processor.
@@ -440,7 +443,10 @@ pub struct Tracks {
     pub events: Pool,
 }
 
+mod scene;
+
 enum Queued {
+    Scene(Option<Box<scene::Scene>>),
     Command(Command),
     StudioSettings(orb_engine::studio::PreparedSettings),
 }
@@ -462,12 +468,15 @@ impl Queued {
         match self {
             Self::StudioSettings(settings) => Command::StudioSettings(settings.into_inner()),
             Self::Command(command) => command,
+            Self::Scene(_) => unreachable!("only direct commands use send"),
         }
     }
 }
 
 /// The UI side.
 pub struct Player {
+    monitor: Arc<scene::Monitor>,
+    pad_control: pads::Control,
     midi_clock: Option<clock::Connection>,
     commands: rtrb::Producer<Queued>,
     garbage: rtrb::Consumer<Garbage>,
@@ -479,6 +488,11 @@ pub struct Player {
 
 /// The callback side.
 pub struct Audio {
+    monitor: Arc<scene::Monitor>,
+    armed_scene:Option<Box<scene::Scene>>,
+    was_running:bool,
+    live_tick:f64,
+    pad_bus: pads::Pads,
     midi_clock: clock::AudioClock,
     buffer_len: usize,
     independent_hats: bool,
@@ -511,6 +525,12 @@ pub struct Audio {
 }
 
 impl Player {
+    /// Live-only pad states + optional parallel bitcrush macro. A stalled controller
+    /// releases the protected final mute without waiting for the command queue.
+    pub fn performance_pads(&self, mask: u16, crush: f32) {
+        self.pad_control.send(mask, crush);
+    }
+
     /// A player whose current song is a new empty song (the song constructor, as the app's
     /// "Untitled song" before a song is opened), with the drum samples `samples` (`None`: silent
     /// drum machines).
@@ -525,7 +545,11 @@ impl Player {
         let (si, so) = triple_buffer::triple_buffer(&Snapshot::default());
         let (ti, to) = triple_buffer::triple_buffer(&Tracks::default());
         let (connection, midi_clock) = clock::bridge();
+        let pad_control = pads::Control::default();
+        let monitor=Arc::new(scene::Monitor::default());
         let mut audio = Audio {
+            monitor: monitor.clone(), armed_scene:None, was_running:false,live_tick:0.,
+            pad_bus: pads::Pads::new(pad_control.clone()),
             midi_clock,
             buffer_len: CALL_FRAMES,
             independent_hats: false,
@@ -550,6 +574,8 @@ impl Player {
         };
         audio.publish();
         let player = Player {
+            monitor,
+            pad_control,
             midi_clock: Some(connection),
             commands: cp,
             garbage: gc,
@@ -784,7 +810,7 @@ impl Audio {
 
     /// One render slice: apply queued commands, render complete blocks, then publish.
     fn call(&mut self, quantum: usize) {
-        while self.garbage.slots() >= GARBAGE_PER_COMMAND {
+        while self.garbage.slots() >= GARBAGE_PER_COMMAND + 6 {
             let Ok(c) = self.commands.pop() else { break };
             self.apply_queued(c);
         }
@@ -827,7 +853,7 @@ impl Audio {
             self.follow_clock();
         }
         let faults = self.faults();
-        self.current.render_device_blocks(&mut self.buf[..2 * count], count, offset);
+        self.render_scene_blocks(count,offset);
         if self.garbage.slots() > 0
             && let Some(studio) = &mut self.current.frame.studio
             && let Some(old) = studio.retired()
@@ -847,6 +873,11 @@ impl Audio {
                 self.preview_on = false;
             }
         }
+        self.pad_bus.process(
+            &mut self.buf[..2 * count],
+            self.current.frame.seq.globals.tempo,
+            self.current.frame.seq.tick_pos(),
+        );
         self.pos = 0;
         self.buffer_len = count;
         self.frames += count as u64;
@@ -952,6 +983,7 @@ impl Audio {
 
     fn apply_queued(&mut self, queued: Queued) {
         match queued {
+            Queued::Scene(s)=>self.stage_scene(s),
             Queued::Command(c) => self.apply(c),
             Queued::StudioSettings(settings) => self.apply_studio_settings(settings),
         }
@@ -972,6 +1004,7 @@ impl Audio {
     }
 
     fn apply(&mut self, c: Command) {
+        if matches!(&c,Command::Load(_)|Command::StopReset|Command::Stop|Command::Locate(_)|Command::StudioClear){self.stage_scene(None);self.was_running=false;}
         match c {
             Command::StudioClear => {
                 for channel in &mut self.current.frame.devices.channels[2..] {
@@ -1302,6 +1335,7 @@ impl Audio {
             .studio
             .as_ref()
             .map_or([0; 2], |studio| studio.sampler_meter());
+        s.synth_modulation = f.studio.as_ref().map_or([0.0; 2], |studio| studio.synth_modulation());
         s.sampler_playheads = f.studio.as_ref().map_or([None; 8], |studio| {
             studio.sampler.playheads(&studio.settings.lanes)
         });

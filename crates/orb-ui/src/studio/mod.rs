@@ -2,9 +2,11 @@
 
 mod editors;
 mod history;
+mod live_patterns;
 pub mod midi;
 pub mod project;
 mod rack;
+mod rumble;
 #[cfg(test)]
 mod tests;
 mod transients;
@@ -73,6 +75,7 @@ impl WaveformCache {
 }
 
 pub struct StudioUi {
+    pub(crate) live_patterns: live_patterns::LivePatterns,
     history: history::History,
     history_backup: Option<history::History>,
     history_restoring: bool,
@@ -87,6 +90,8 @@ pub struct StudioUi {
     pub reverb_open: bool,
     pub settings: Settings,
     pub main_panel: midi::acid::MainPanel,
+    rumble_bank: rumble::Bank,
+    pub performance_macros: crate::live_macros::MacroBank,
     pub names: [String; 8],
     pub waves: [Option<Arc<Wave>>; 8],
     pub ir: Option<Arc<Wave>>,
@@ -113,6 +118,7 @@ impl Default for StudioUi {
     fn default() -> Self {
         let settings = Settings::default();
         let mut state = Self {
+            live_patterns: Default::default(),
             history: Default::default(),
             history_backup: None,
             history_restoring: false,
@@ -127,6 +133,8 @@ impl Default for StudioUi {
             reverb_open: false,
             sent: settings.clone(),
             main_panel: Default::default(),
+            rumble_bank: Default::default(),
+            performance_macros: Default::default(),
             settings,
             names: std::array::from_fn(|i| format!("Sample {:02}", i + 1)),
             waves: std::array::from_fn(|_| None),
@@ -180,6 +188,8 @@ impl StudioUi {
     ) -> Option<Project> {
         Some(Project {
             metadata: Metadata {
+                live_patterns: self.live_patterns.clone(),
+                macros:self.performance_macros.clone(),scenes:Default::default(),midi:Default::default(),
                 settings: self.settings.clone(),
                 main_panel: self.main_panel.clone(),
                 names: self.names.clone(),
@@ -213,6 +223,11 @@ impl App {
     }
 
     pub(crate) fn reset_studio(&mut self) {
+        self.cancel_scene();
+        self.scenes.reset(Default::default());
+        self.stage.solo=None;
+        self.stage.solo_mask=[false;5];
+        self.clear_pads();
         if self.studio.ready {
             self.studio_command(Command::StudioClear);
         }
@@ -221,6 +236,7 @@ impl App {
             modern,
             ..StudioUi::default()
         };
+        self.set_project_midi(Default::default());
         self.studio_mirror();
     }
 
@@ -308,6 +324,11 @@ impl App {
                             }
                             self.studio.settings = project.metadata.settings.clone();
                             self.studio.main_panel = project.metadata.main_panel.clone();
+                            self.studio.live_patterns = project.metadata.live_patterns.clone();
+                            self.scenes.reset(project.metadata.scenes.clone());
+                            self.studio.performance_macros=project.metadata.macros.clone();
+                            self.set_project_midi(project.metadata.midi.clone());
+                            self.restore_crush();
                             self.studio.sent = self.studio.settings.clone();
                             self.studio.names = project.metadata.names.clone();
                             self.studio.ir_name = project.metadata.ir_name.clone();
@@ -438,7 +459,7 @@ impl App {
                 return;
             }
         };
-        let Some(project) = self.studio.project(
+        let Some(mut project) = self.studio.project(
             song.clone(),
             self.settings.sidechain.clone(),
             self.settings.closed_hat_level,
@@ -447,12 +468,22 @@ impl App {
             self.fail("Studio is still preparing; try again.");
             return;
         };
+        project.metadata.scenes = self.scenes.bank.clone();
+        project.metadata.midi = self.project_midi();
         let path = project::save_path(path);
         let revision = self.studio.revision;
         let sidechain = project.metadata.sidechain.clone();
         let closed_hat = project.metadata.closed_hat;
         self.studio.work(ctx, move || {
             let bytes = project.encode()?;
+            if path.exists() {
+                use std::io::Read;
+                let mut header=[0u8;8];
+                let mut existing=std::fs::File::open(&path).map_err(|e|e.to_string())?;
+                if existing.read_exact(&mut header).is_ok() && header.starts_with(b"ORB338S") && header[7]<bytes[7] {
+                    return Err("This upgrade needs a newer project format. Use Save As with a new filename to keep the original playable.".into());
+                }
+            }
             crate::session::write_file(&path, &bytes)?;
             Ok(Completed::Save(path, song, revision, sidechain, closed_hat))
         });

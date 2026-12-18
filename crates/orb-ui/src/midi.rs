@@ -15,6 +15,7 @@ use crate::layout;
 use crate::model::Panel;
 
 mod context;
+mod performance;
 pub mod keyboard;
 pub mod preset;
 pub mod sync;
@@ -192,7 +193,7 @@ impl Config {
         for b in bindings {
             if b.input < 16
                 && (1..=16).contains(&b.channel)
-                && b.controller < 128
+                && (b.controller < 128 || performance::notes_allowed(&b.target))
                 && kind(&b.target).is_some()
             {
                 self.assign(b);
@@ -320,6 +321,7 @@ pub fn targets() -> Vec<(String, Kind)> {
         };
         (id, k)
     }));
+    performance::extend_targets(&mut out);
     out
 }
 
@@ -363,6 +365,7 @@ fn effect_send(id: &str) -> bool {
 }
 
 pub fn label(id: &str) -> String {
+    if let Some(title) = performance::title(id) { return title; }
     if let Some((_, label)) = crate::studio::midi::registered_controls()
         .iter()
         .find(|(target, _)| target == id)
@@ -517,6 +520,9 @@ fn normalized(panel: &Panel, id: &str, k: Kind) -> u8 {
 /// Runtime owned by the app. Opening the window is also possible without any MIDI hardware.
 #[derive(Default)]
 pub struct Midi {
+    pub(crate) macro_page: usize,
+    pub(crate) macro_editor: Option<usize>,
+    stage: performance::StageMidi,
     clock: sync::Runtime,
     clock_input: Option<backend::Input>,
     outputs: Vec<Port>,
@@ -605,10 +611,10 @@ impl Midi {
                 })
                 .map(|b| label(&b.target));
             self.notice = Some(format!(
-                "Assigned input {} / Ch {} / CC {} to {}.{}",
+                "Assigned input {} / Ch {} / {} to {}.{}",
                 input + 1,
                 cc.channel,
-                cc.controller,
+                performance::source_label(cc.controller),
                 label(&target),
                 replaced.map_or(String::new(), |old| {
                     format!(" Replaced {old}: this channel/CC already had an assignment.")
@@ -734,6 +740,8 @@ impl App {
     }
 
     fn release_keyboard(&mut self) {
+        self.clear_pads();
+        self.midi.stage = Default::default();
         if let Some(link) = &mut self.link {
             for slot in 0..2 {
                 link.effect_command(orb_player::Command::AcidLive {
@@ -764,20 +772,26 @@ impl App {
                         self.doc.modified = true;
                     }
                 }
+                context::Action::EditMacro(index) => {
+                    self.midi.macro_editor = Some(self.midi.macro_page * 8 + index);
+                }
                 context::Action::Learn(id) => {
+                    self.midi.stage.learning = false;
                     self.midi.filter.clear();
                     self.midi.selected = id;
-                    self.midi.begin_learn();
                     if !self.settings.midi.enabled {
                         self.settings.midi.enabled = true;
                         self.midi.connect(&self.settings.midi);
                         changed = true;
                     }
+                    self.midi.begin_learn();
                     if self.midi.inputs.is_empty() {
                         self.midi.open = true;
                     }
                 }
                 context::Action::Remove(id) => {
+                    if id.starts_with("performance.pad") { self.clear_pads(); }
+                    self.doc.modified |= performance::project_target(&id);
                     self.settings.midi.bindings.retain(|b| b.target != id);
                     self.settings.midi.ranges.remove(&id);
                     if self.midi.learning.as_ref() == Some(&id) {
@@ -794,6 +808,7 @@ impl App {
             }
         }
         if changed {
+            self.midi.stage.pickup.clear();
             self.midi.router.reset();
             self.save_midi();
         }
@@ -806,7 +821,9 @@ impl App {
                 .collapsible(false)
                 .show(ctx, |ui| {
                     ui.label(label(&id));
-                    ui.label("Move a knob or fader on your controller.");
+                    if performance::notes_allowed(&id) {
+                        ui.label("Press a pad (Note On or momentary CC).");
+                    } else { ui.label("Move a knob or fader on your controller."); }
                     if ui.button("Cancel").clicked() {
                         self.midi.learning = None;
                     }
@@ -820,6 +837,7 @@ impl App {
             self.midi.started = true;
             self.midi.connect(&self.settings.midi);
         }
+        self.poll_stage_midi(ctx);
         if self.midi.inputs.is_empty() {
             if self.settings.midi.clock.mode != sync::Mode::Off {
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -852,15 +870,12 @@ impl App {
         let now = ctx.input(|i| i.time);
         let mut learned = false;
         for (input, word) in words {
-            if !overflow { self.acid_keyboard_word(input, word); }
-            if let Some(cc) = Cc::decode(word) {
-                learned |=
-                self.midi
-                    .handle_cc_from(input, cc, &mut self.settings.midi, &mut self.panel, now);
-            }
+            if !overflow { learned |= self.midi_word(input,word,now); }
         }
         if overflow { self.release_keyboard(); }
         if learned {
+            self.studio.changed();
+            self.doc.modified = true;
             self.save_midi();
         }
     }
@@ -1160,10 +1175,10 @@ impl App {
                         for (i, b) in config.bindings.iter().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.label(format!(
-                                    "Input {} / Ch {} / CC {}",
+                                    "Input {} / Ch {} / {}",
                                     b.input + 1,
                                     b.channel,
-                                    b.controller
+                                    performance::source_label(b.controller)
                                 ));
                                 ui.label(label(&b.target)).midi_menu(ui, &b.target);
                                 if continuous(&b.target) {
@@ -1195,6 +1210,8 @@ impl App {
         }
         if let Some(i) = remove {
             let binding = self.settings.midi.bindings.remove(i);
+            if binding.target.starts_with("performance.pad") { self.clear_pads(); }
+            self.doc.modified |= performance::project_target(&binding.target);
             self.settings.midi.ranges.remove(&binding.target);
             self.midi.router.reset();
             changed = true;
@@ -1204,6 +1221,7 @@ impl App {
             self.midi.connect(&self.settings.midi);
         }
         if changed {
+            self.midi.stage.pickup.clear();
             self.midi.router.reset();
             self.save_midi();
         }
@@ -1247,6 +1265,8 @@ impl App {
             preset::RoutingPreset::read(&path).and_then(|p| p.apply(&mut self.settings.midi));
         match result {
             Ok(count) => {
+                self.release_keyboard();
+                self.settings.project_links.clear();
                 self.midi.router.reset();
                 self.midi.learning = None;
                 self.midi.error = None;

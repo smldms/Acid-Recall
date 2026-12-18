@@ -7,10 +7,13 @@ use crate::layout;
 use crate::midi::MidiMenu;
 
 mod acid_synth;
+mod stage;
+pub(crate) use stage::Stage;
 mod chord_lab;
 mod sound_editor;
 
 pub const WIDTH: f32 = 1760.0;
+#[cfg(test)]
 pub const HEIGHT: f32 = 1300.0;
 const ACID: Color32 = Color32::from_rgb(190, 215, 126);
 const INK: Color32 = Color32::from_rgb(232, 234, 231);
@@ -103,10 +106,12 @@ struct Rack {
 }
 
 impl Rack {
+    #[cfg(test)]
     fn fit(avail: Rect) -> Self {
         Self::fit_height(avail, HEIGHT)
     }
 
+    #[cfg(test)]
     fn fit_height(avail: Rect, height: f32) -> Self {
         let scale = (avail.width() / WIDTH)
             .min(avail.height() / height)
@@ -188,7 +193,7 @@ fn button(
             | "RIM"
             | "CLAP"
     );
-    let preferred = if compact { 9.5 } else { 11.0 } * rack.scale;
+    let preferred = (if compact { 9.5 } else { 11.0 } * rack.scale).max(9.0);
     let font = fitted_button_font(ui, rect, text, preferred, rack.scale);
     ui.painter().text(
         rect.center(),
@@ -213,6 +218,7 @@ fn fitted_button_font(ui: &Ui, rect: Rect, text: &str, preferred: f32, scale: f3
 }
 
 /// Slots under each TB's routing buttons, reserved for its independent sidechain controls.
+#[cfg(test)]
 pub(crate) fn sidechain_areas(avail: Rect) -> [Rect; 2] {
     let rack = Rack::fit(avail);
     [0, 1].map(|row| rack.rect(858.0, ROWS[row].0 + 119.0, 176.0, 39.0))
@@ -258,10 +264,13 @@ fn paint_mix_knob(ui: &Ui, scale: f32, rect: Rect, position: f32) {
         arc(1.0),
         Stroke::new(1.7 * scale, BORDER),
     ));
-    ui.painter().add(egui::Shape::line(
-        arc(position),
-        Stroke::new(1.7 * scale, ACID),
-    ));
+    // A polyline of identical points creates non-finite vertices in egui.
+    if position > 0.0001 {
+        ui.painter().add(egui::Shape::line(
+            arc(position),
+            Stroke::new(1.7 * scale, ACID),
+        ));
+    }
     let angle = start + sweep * position;
     ui.painter().line_segment(
         [point(angle, r * 0.25), point(angle, r * 0.60)],
@@ -446,116 +455,123 @@ pub(crate) fn mixer_button(
 }
 
 impl App {
-    /// Draw transport, four instruments and their mixer strips. The caller embeds the sampler
-    /// and effects in the returned rectangles, in screen coordinates.
-    pub(crate) fn graphite_rack(&mut self, ui: &mut Ui, avail: Rect) -> (Rect, Rect) {
+    /// Full-size component fixture for the existing control-coordinate tests.
+    #[cfg(test)]
+    fn graphite_rack(&mut self, ui: &mut Ui, avail: Rect) -> (Rect, Rect) {
         let rack = Rack::fit(avail);
-        ui.painter()
-            .rect_filled(avail, 0.0, Color32::from_rgb(12, 14, 14));
-        let active = !self.browsing() && !self.prompting() && !self.error_open();
-        ui.add_enabled_ui(active, |ui| {
-            self.rack_transport(ui, rack);
-            for (row, &(y, h)) in ROWS.iter().enumerate() {
-                rack.card(ui, rack.rect(14.0, y, 1030.0, h));
-                ui.painter().rect_filled(
-                    rack.rect(14.0, y + 10.0, 3.0, h - 20.0),
-                    rack.scale,
-                    if self.panel.focus == row {
-                        ACID
-                    } else {
-                        BORDER
-                    },
-                );
-                if row < 2 {
-                    let slot = &mut self.studio.settings.synth_slots[row];
-                    let letter = ["A", "B"][row];
-                    let mut changed = false;
-                    let tb = slot.tb_active();
-                    let tb_label = format!("TB {letter} {}", if tb { "ON" } else { "OFF" });
-                    if button(ui, rack, rack.rect(26.0, y + 8.0, 55.0, 22.0),
-                        (row, "activate-tb"), &tb_label, tb)
-                        .on_hover_text("Activate or mute this TB-303 layer").clicked() {
-                        slot.tb_enabled = Some(!tb);
-                        changed = true;
-                    }
-                    let syn_label = format!("SYN {letter} {}", if slot.enabled { "ON" } else { "OFF" });
-                    if button(ui, rack, rack.rect(84.0, y + 8.0, 63.0, 22.0),
-                        (row, "activate-synth"), &syn_label, slot.enabled)
-                        .on_hover_text("Activate or mute this AcidSynth layer").clicked() {
-                        slot.set_synth_active(!slot.enabled);
-                        changed = true;
-                    }
-                    let showing_synth = slot.editing_synth();
-                    if button(ui, rack, rack.rect(150.0, y + 8.0, 66.0, 22.0),
-                        (row, "instrument"), if showing_synth { "VIEW: SYN" } else { "VIEW: TB" }, false)
-                        .on_hover_text("Switch the editing panel between TB-303 and AcidSynth. Both layers keep their playback state.").clicked() {
-                        slot.edit_synth = Some(!showing_synth);
-                        changed = true;
-                    }
-                    if changed {
-                        self.panel.focus = row;
-                        self.studio.changed();
-                        self.doc.modified = true;
-                    }
-                } else {
-                    rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], INK);
-                    rack.text(ui, 206.0, y + 19.0, 8.0, "RHYTHM COMPOSER", DIM);
-                }
-                self.rack_mixer(ui, rack, row, y);
-                if row < 2 && self.studio.settings.synth_slots[row].editing_synth() {
-                    self.rack_acid_synth(ui, rack, row, y);
-                    continue;
-                }
-                self.rack_patterns(ui, rack, row, y);
-                if row < 2 {
-                    self.rack_tb(ui, rack, row, y);
-                } else {
-                    self.rack_tr(ui, rack, row, y);
-                }
-                self.rack_random_button(ui, rack, row, rack.rect(740.0, y + 9.0, 43.0, 19.0));
-                if button(
-                    ui,
-                    rack,
-                    rack.rect(789.0, y + 9.0, 43.0, 19.0),
-                    (row, "edit"),
-                    "EDIT",
-                    false,
-                )
-                .clicked()
-                {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::unique("graphite-edit"), Some(row)));
-                }
-                if row < 2 {
-                    if button(
-                        ui,
-                        rack,
-                        rack.rect(685.0, y + 9.0, 49.0, 19.0),
-                        (row, "arp"),
-                        "ARP",
-                        false,
-                    )
-                    .on_hover_text("Apply arpeggio now. Configure it in Options > Arpeggiator.")
-                    .clicked()
-                    {
-                        self.apply_arpeggiator_from_rack(row);
-                    }
-                    if button(
-                        ui,
-                        rack,
-                        rack.rect(617.0, y + 9.0, 62.0, 19.0),
-                        (row, "link"),
-                        "LINK A/B",
-                        self.generator.options.link_tb,
-                    )
-                    .on_hover_text("Generate both TB lines and the active AcidSynth parts together.")
-                    .clicked()
-                    {
-                        self.generator.options.link_tb = !self.generator.options.link_tb;
-                    }
-                }
+        self.rack_transport(ui, rack);
+        for (row, &(y, h)) in ROWS.iter().enumerate() {
+            self.full_instrument(ui, rack, row, y, h);
+        }
+        self.rack_editors(ui);
+        (
+            rack.rect(14.0, 962.0, 1030.0, 320.0),
+            rack.rect(1058.0, 84.0, 208.0, 1202.0),
+        )
+    }
+
+    fn full_instrument(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32, h: f32) {
+        rack.card(ui, rack.rect(14.0, y, 1030.0, h));
+        ui.painter().rect_filled(
+            rack.rect(14.0, y + 10.0, 3.0, h - 20.0),
+            rack.scale,
+            if self.panel.focus == row {
+                ACID
+            } else {
+                BORDER
+            },
+        );
+        if row < 2 {
+            let slot = &mut self.studio.settings.synth_slots[row];
+            let letter = ["A", "B"][row];
+            let mut changed = false;
+            let tb = slot.tb_active();
+            let tb_label = format!("TB {letter} {}", if tb { "ON" } else { "OFF" });
+            if button(ui, rack, rack.rect(26.0, y + 8.0, 55.0, 22.0),
+                (row, "activate-tb"), &tb_label, tb)
+                .on_hover_text("Activate or mute this TB-303 layer").clicked() {
+                slot.tb_enabled = Some(!tb);
+                changed = true;
             }
-        });
+            let syn_label = format!("SYN {letter} {}", if slot.enabled { "ON" } else { "OFF" });
+            if button(ui, rack, rack.rect(84.0, y + 8.0, 63.0, 22.0),
+                (row, "activate-synth"), &syn_label, slot.enabled)
+                .on_hover_text("Activate or mute this AcidSynth layer").clicked() {
+                slot.set_synth_active(!slot.enabled);
+                changed = true;
+            }
+            let showing_synth = slot.editing_synth();
+            if button(ui, rack, rack.rect(150.0, y + 8.0, 66.0, 22.0),
+                (row, "instrument"), if showing_synth { "VIEW: SYN" } else { "VIEW: TB" }, false)
+                .on_hover_text("Switch the editing panel between TB-303 and AcidSynth. Both layers keep their playback state.").clicked() {
+                slot.edit_synth = Some(!showing_synth);
+                changed = true;
+            }
+            if changed {
+                self.panel.focus = row;
+                self.studio.changed();
+                self.doc.modified = true;
+            }
+        } else {
+            rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], INK);
+            rack.text(ui, 206.0, y + 19.0, 8.0, "RHYTHM COMPOSER", DIM);
+        }
+        self.rack_mixer(ui, rack, row, y);
+        if row < 2 && self.studio.settings.synth_slots[row].editing_synth() {
+            self.rack_acid_synth(ui, rack, row, y);
+            return;
+        }
+        self.rack_patterns(ui, rack, row, y);
+        if row < 2 {
+            self.rack_tb(ui, rack, row, y);
+        } else {
+            self.rack_tr(ui, rack, row, y);
+        }
+        self.rack_random_button(ui, rack, row, rack.rect(740.0, y + 9.0, 43.0, 19.0));
+        if button(
+            ui,
+            rack,
+            rack.rect(789.0, y + 9.0, 43.0, 19.0),
+            (row, "edit"),
+            "EDIT",
+            false,
+        )
+        .clicked()
+        {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("graphite-edit"), Some(row)));
+        }
+        if row < 2 {
+            if button(
+                ui,
+                rack,
+                rack.rect(685.0, y + 9.0, 49.0, 19.0),
+                (row, "arp"),
+                "ARP",
+                false,
+            )
+            .on_hover_text("Apply arpeggio now. Configure it in Options > Arpeggiator.")
+            .clicked()
+            {
+                self.apply_arpeggiator_from_rack(row);
+            }
+            if button(
+                ui,
+                rack,
+                rack.rect(617.0, y + 9.0, 62.0, 19.0),
+                (row, "link"),
+                "LINK A/B",
+                self.generator.options.link_tb,
+            )
+            .on_hover_text("Generate both TB lines and the active AcidSynth parts together.")
+            .clicked()
+            {
+                self.generator.options.link_tb = !self.generator.options.link_tb;
+            }
+        }
+    }
+
+    fn rack_editors(&mut self, ui: &mut Ui) {
         self.rack_advanced(ui);
         let chord_id = egui::Id::unique("acid-chord-editor");
         let chord_row = ui.ctx().data(|d| d.get_temp::<Option<usize>>(chord_id)).flatten();
@@ -566,10 +582,6 @@ impl App {
                 ui.ctx().data_mut(|d| d.insert_temp(chord_id, None::<usize>));
             }
         }
-        (
-            rack.rect(14.0, 962.0, 1030.0, 320.0),
-            rack.rect(1058.0, 84.0, 208.0, 1202.0),
-        )
     }
 
     fn rack_random_button(&mut self, ui: &mut Ui, rack: Rack, row: usize, rect: Rect) {
@@ -605,8 +617,9 @@ impl App {
 
     fn rack_transport(&mut self, ui: &mut Ui, rack: Rack) {
         rack.card(ui, rack.rect(14.0, 10.0, 1252.0, 60.0));
-        rack.text(ui, 30.0, 32.0, 22.0, "ACID RECALL", INK);
-        rack.text(ui, 31.0, 53.0, 8.0, "GRAPHITE / STUDIO", DIM);
+        rack.text(ui, 24.0, 32.0, 18.0, "ACID RECALL", INK);
+        rack.text(ui, 25.0, 53.0, 8.0, "GRAPHITE STUDIO", DIM);
+        self.stage_buttons(ui, rack);
         for (i, (id, label, on)) in [
             ("transport.play", "PLAY", self.panel.transport.playing),
             ("transport.stop", "STOP", false),
@@ -688,6 +701,13 @@ impl App {
             }
         }
         rack.text(ui, 934.0, 29.0, 9.0, "MASTER", DIM);
+        let transport = &self.panel.transport;
+        let beat = 1 + transport.position.rem_euclid(crate::model::BAR) * 4 / crate::model::BAR;
+        rack.text(
+            ui, 1026.0, 26.0, 11.0,
+            &format!("BAR {:03} · {beat}", transport.bar_display()),
+            ACID,
+        );
         self.rack_fader(
             ui,
             rack,
@@ -699,7 +719,7 @@ impl App {
         if button(
             ui,
             rack,
-            rack.rect(1140.0, 25.0, 104.0, 29.0),
+            rack.rect(1140.0, 25.0, 78.0, 29.0),
             "master.comp",
             "COMP",
             comp,
@@ -994,6 +1014,26 @@ impl App {
                     rack.rect(x + 12.0, y + 35.0 + parameter as f32 * 40.0, 22.0, 40.0),
                 );
             }
+            if i == 1 {
+                let r = &mut self.studio.settings.rumble;
+                let tr = (row - 2) as u8;
+                let active = r.enabled && (r.source == tr || r.source == 2);
+                if button(ui, rack, rack.rect(x+2.0, y+8.0, 42.0, 19.0),
+                    ("bd-rumble", row), "RMB", active)
+                    .on_hover_text("Send this bass drum to Kick Rumble").clicked()
+                {
+                    if r.enabled && r.source == 2 {
+                        r.source = 1-tr;
+                    } else if active {
+                        r.enabled = false;
+                    } else {
+                        r.source = if r.enabled && r.source < 2 { 2 } else { tr };
+                        r.enabled = true;
+                    }
+                    self.studio.changed();
+                    self.doc.modified = true;
+                }
+            }
             if row == 2 && (3..=7).contains(&i) {
                 let id = format!("tr808.slot{i}_switch");
                 let original = self.panel.switch_position(&id) != 0;
@@ -1279,12 +1319,7 @@ impl App {
                 rack.rect(846.0, y + 10.0, 0.0, 0.0).min,
                 rack.rect(
                     846.0,
-                    y + ROWS[row].1 - 10.0
-                        + if row >= 2 && self.drum_length(row) > 16 {
-                            82.0
-                        } else {
-                            0.0
-                        },
+                    y + ROWS[row].1 - 10.0,
                     0.0,
                     0.0,
                 )

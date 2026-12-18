@@ -7,6 +7,7 @@ use orb_engine::studio::{
 use orb_player::Command;
 
 pub(crate) mod acid;
+use orb_engine::studio::rumble::KNOBS;
 
 pub(crate) fn registered_controls() -> &'static [(String, String)] {
     static CONTROLS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
@@ -15,6 +16,12 @@ pub(crate) fn registered_controls() -> &'static [(String, String)] {
 
 pub fn controls() -> Vec<(String, String)> {
     let mut out = Vec::new();
+    for index in 1..=5 {
+        out.push((format!("studio.filter{index}"), format!("Machine {index} / Filter")));
+    }
+    for id in KNOBS.into_iter().chain(["source", "enabled", "sync"]) {
+        out.push((format!("studio.rumble.{id}"), format!("Kick Rumble / {id}")));
+    }
     for (row, slot) in ["A", "B"].iter().enumerate() {
         for field in acid::FIELDS {
             out.push((
@@ -112,7 +119,7 @@ pub fn is_action(id: &str) -> bool {
 
 pub fn is_boolean(id: &str) -> bool {
     acid::target(id).is_some_and(|(_, f)| matches!(f.domain, acid::Domain::Switch))
-        || matches!(id, "studio.enabled")
+        || matches!(id, "studio.enabled" | "studio.rumble.enabled" | "studio.rumble.sync")
         || matches!(id, "duck1.on" | "duck2.on" | "sampler.dist" | "sampler.on")
         || id.starts_with("sampler")
             && [".reverse", ".mute", ".solo", ".sidechain", ".warp"]
@@ -200,7 +207,21 @@ fn lane_value(lane: &Lane, name: &str) -> f64 {
     }
 }
 
+fn filter_index(id: &str) -> Option<usize> {
+    id.strip_prefix("studio.filter")?.parse::<usize>().ok()?.checked_sub(1).filter(|i| *i < 5)
+}
+
 fn value(settings: &Settings, id: &str) -> f64 {
+    if let Some(name) = id.strip_prefix("studio.rumble.") {
+        let r = settings.rumble;
+        return match name {
+            "enabled" => f64::from(u8::from(r.enabled)),
+            "sync" => f64::from(u8::from(r.sync)),
+            "source" => f64::from(r.source) / 10.0,
+            _ => KNOBS.iter().position(|&n| n == name).map_or(0.0, |i| f64::from(r.values[i])),
+        };
+    }
+    if let Some(i) = filter_index(id) { return f64::from(settings.filters[i]) / 1000.0; }
     if let Some((row, field)) = acid::target(id) {
         return f64::from(field.cc(&settings.synth_slots[row])) / 127.0;
     }
@@ -286,6 +307,8 @@ impl App {
         let synth_before = synth_controls(&self.studio.settings);
         let space_before = self.studio.reverb_controls();
         let bus_before = self.studio.settings.sampler_bus;
+        let filters_before = self.studio.settings.filters;
+        let rumble_before = self.studio.settings.rumble;
         let trim_before = self.studio.settings.drum_gain_db;
         let mut lanes_before: [Option<Lane>; 8] = Default::default();
         let duck_before = self.settings.sidechain.clone();
@@ -329,6 +352,21 @@ impl App {
                 continue;
             }
             let s = &mut self.studio.settings;
+            if let Some(name) = id.strip_prefix("studio.rumble.") {
+                match name {
+                    "enabled" => s.rumble.enabled = raw >= 64,
+                    "sync" => s.rumble.sync = raw >= 64,
+                    "source" => s.rumble.source = (v * 10.0).round() as u8,
+                    _ => if let Some(i) = KNOBS.iter().position(|&n| n == name) {
+                        s.rumble.values[i] = v as f32;
+                    },
+                }
+                continue;
+            }
+            if let Some(i) = filter_index(id) {
+                s.filters[i] = (v * 1000.0).round() as u16;
+                continue;
+            }
             if let Some((row, field)) = acid::target(id) {
                 field.apply(&mut s.synth_slots[row], raw as u8);
                 continue;
@@ -416,6 +454,8 @@ impl App {
         if synth_controls(&self.studio.settings) != synth_before
             || self.studio.reverb_controls() != space_before
             || self.studio.settings.sampler_bus != bus_before
+            || self.studio.settings.filters != filters_before
+            || self.studio.settings.rumble != rumble_before
             || self.studio.settings.drum_gain_db != trim_before
             || lanes_before.iter().zip(&self.studio.settings.lanes)
                 .any(|(before, lane)| before.as_ref().is_some_and(|old| old != lane))
@@ -477,6 +517,9 @@ impl App {
                     .adopt(id, (v.clamp(0.0, 1.0) * 127.0).round() as i32);
                 continue;
             }
+            if id == "studio.rumble.source"
+                && self.panel.value(id).is_some_and(|v| (f64::from(v)*10.0/127.0).round() as u8 == s.rumble.source)
+            { continue; }
             if let Some((i, name)) = lane_field(id)
                 && let Some(raw) = self.panel.value(id)
             {
@@ -639,6 +682,19 @@ mod tests {
     }
 
     #[test]
+    fn rumble_source_and_macros_follow_cc_without_breaking_pickup() {
+        let mut app = App::new(Panel::new(), None);
+        let mut router = Router::default();
+        for cc in 0..=127 {
+            move_cc(&mut app, &mut router, "studio.rumble.source", cc, cc > 0);
+            assert_eq!(app.panel.value("studio.rumble.source"), Some(cc));
+        }
+        assert_eq!(app.studio.settings.rumble.source, 10);
+        move_cc(&mut app, &mut router, "studio.rumble.depth", 127, false);
+        assert_eq!(app.studio.settings.rumble.values[0], 1.0);
+    }
+
+    #[test]
     fn warp_source_tempo_fit_and_midi_pickup_reach_the_sampler_settings() {
         use orb_engine::studio::audio_file::Wave;
         use std::sync::Arc;
@@ -672,7 +728,7 @@ mod tests {
 
     #[test]
     fn all_studio_controls_are_registered_with_correct_midi_behavior() {
-        assert_eq!(controls().len(), 249 + 2 * acid::FIELDS.len());
+        assert_eq!(controls().len(), 249 + 9 + 5 + 2 * acid::FIELDS.len());
         let panel = Panel::new();
         for (id, _) in controls() {
             assert!(kind(&id).is_some(), "{id}");

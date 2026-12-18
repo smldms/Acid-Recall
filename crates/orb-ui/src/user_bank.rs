@@ -21,7 +21,12 @@ impl Sound {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Entry { pub name: String, pub sound: Sound }
+pub(crate) struct Entry {
+    pub name: String,
+    pub sound: Sound,
+    #[serde(default)]
+    pub pins: Option<Vec<String>>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct FileBank { version: u32, sounds: Vec<Entry> }
@@ -40,7 +45,7 @@ fn read(path: &Path) -> Result<Vec<Entry>, String> {
         other => other.map_err(|e| e.to_string())?,
     };
     let bank: FileBank = toml::from_str(&raw).map_err(|e| format!("Cannot read USER bank: {e}"))?;
-    if bank.version != 1 { return Err(format!("Unsupported USER bank version {}.", bank.version)); }
+    if !(1..=2).contains(&bank.version) { return Err(format!("Unsupported USER bank version {}.", bank.version)); }
     let mut keys = std::collections::HashSet::new();
     for entry in &bank.sounds {
         if name(&entry.name)? != entry.name || !keys.insert(entry.name.to_lowercase()) {
@@ -57,6 +62,9 @@ pub(crate) struct UserBank {
     pub names: [String; 2],
     pub confirm: [Option<Entry>; 2],
     pub error: Option<String>,
+    pub notice: Option<String>,
+    pub pins: [Vec<String>; 2],
+    pub transfer: String,
 }
 
 impl UserBank {
@@ -76,7 +84,7 @@ impl UserBank {
     }
 
     pub fn save(&mut self, row: usize, slot: &mut Slot, replace: bool) {
-        let result = self.write(row, Sound::capture(slot), replace);
+        let result = self.write(row, Sound::capture(slot), replace, None);
         match result {
             Ok(Some(entry)) => { self.confirm[row] = Some(entry); self.error = None; }
             Ok(None) => {
@@ -88,8 +96,67 @@ impl UserBank {
         }
     }
 
+    pub fn rename(&mut self, row: usize, slot: &mut Slot) {
+        let Some(old) = self.entries.iter().find(|e| e.name == slot.user_preset).cloned() else {
+            self.error = Some("Select a saved USER sound first.".into()); return;
+        };
+        match self.write(row, old.sound, false, Some(&old)) {
+            Ok(_) => {
+                self.error = None;
+                self.confirm[row] = None;
+                slot.user_preset = self.names[row].trim().to_owned();
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    pub fn duplicate(&mut self, row: usize, slot: &mut Slot) {
+        let stem: String = slot.user_preset.chars().take(48).collect();
+        let stem = if stem.is_empty() { "Patch" } else { &stem };
+        for n in 1..=9999 {
+            let desired = format!("{stem} copy {n}");
+            if !self.entries.iter().any(|e| e.name.to_lowercase() == desired.to_lowercase()) {
+                self.names[row] = desired;
+                self.save(row, slot, false);
+                return;
+            }
+        }
+        self.error = Some("Enter a unique name.".into());
+    }
+
+    pub fn export(&mut self, row: usize, slot: &Slot) -> Result<(), String> {
+        let entry = Entry { name: name(&self.names[row])?.into(), sound: Sound::capture(slot),
+                            pins: Some(self.pins[row].clone()) };
+        let data = toml::to_string(&FileBank { version: 2, sounds: vec![entry] })
+            .map_err(|e| e.to_string())?;
+        let path = PathBuf::from(self.transfer.trim());
+        if path.extension().and_then(|s| s.to_str()) != Some("toml") {
+            return Err("Choose a new .toml filename.".into());
+        }
+        let mut f = fs::File::create_new(&path).map_err(|e| e.to_string())?;
+        f.write_all(data.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        self.notice = Some(format!("Exported {}", path.display()));
+        Ok(())
+    }
+
+    pub fn import(&mut self, row: usize, slot: &mut Slot) -> Result<(), String> {
+        let path = Path::new(self.transfer.trim());
+        if fs::metadata(path).map_err(|e| e.to_string())?.len() > 262144 {
+            return Err("Expected one sound, up to 256 KiB.".into());
+        }
+        let mut entries = read(path)?;
+        if entries.len() != 1 { return Err("Choose a single USER sound export.".into()); }
+        let e = entries.remove(0);
+        e.sound.recall(slot, &e.name);
+        self.names[row] = e.name;
+        if let Some(pins) = e.pins { self.pins[row] = pins; }
+        self.confirm[row] = None;
+        self.notice = Some("Loaded for audition. Save to USER to keep.".into());
+        Ok(())
+    }
+
     // Re-read under the lock, including when confirming an overwrite after another instance saved.
-    fn write(&mut self, row: usize, sound: Sound, replace: bool) -> Result<Option<Entry>, String> {
+    fn write(&mut self, row: usize, sound: Sound, replace: bool, rename: Option<&Entry>) -> Result<Option<Entry>, String> {
         let desired = name(&self.names[row])?.to_owned();
         let path = self.path.as_ref().ok_or("Application preferences folder unavailable.")?;
         let parent = path.parent().ok_or("USER bank folder unavailable.")?;
@@ -98,13 +165,23 @@ impl UserBank {
             .open(path.with_extension("lock")).map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|e| format!("USER bank unavailable. Try again. {e}"))?;
         let mut entries = read(path)?;
-        let entry = Entry { name: desired.clone(), sound };
+        let entry = if let Some(previous) = rename {
+            let at = entries.iter().position(|old| old == previous)
+                .ok_or("Sound changed on disk. Refresh USER first.")?;
+            if entries.iter().enumerate().any(|(i,e)| i != at && e.name.to_lowercase() == desired.to_lowercase()) {
+                return Err("A sound with this name already exists.".into());
+            }
+            entries.remove(at);
+            Entry { name: desired.clone(), ..previous.clone() }
+        } else {
+            Entry { name: desired.clone(), sound, pins: Some(self.pins[row].clone()) }
+        };
         if let Some(old) = entries.iter_mut().find(|e| e.name.to_lowercase() == desired.to_lowercase()) {
             if !replace || self.confirm[row].as_ref() != Some(&*old) { return Ok(Some(old.clone())); }
             *old = entry;
         } else { entries.push(entry); }
         entries.sort_by_cached_key(|e| e.name.to_lowercase());
-        let bank = FileBank { version: 1, sounds: entries };
+        let bank = FileBank { version: 2, sounds: entries };
         let data = toml::to_string(&bank).map_err(|e| e.to_string())?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         tmp.write_all(data.as_bytes()).and_then(|_| tmp.as_file().sync_all()).map_err(|e| e.to_string())?;
@@ -117,6 +194,30 @@ impl UserBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_patch_keeps_pins_ranges_and_rejects_an_existing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bank = UserBank::default();
+        bank.configure(Some(&dir.path().join("ui.toml")));
+        let mut a = Slot::default();
+        a.select_factory_preset(36);
+        bank.names[0] = "Mono".into();
+        bank.pins[0] = vec!["cutoff".into(), "attack".into()];
+        bank.save(0, &mut a, false);
+        bank.duplicate(0, &mut a);
+        bank.names[0] = "Copy".into();
+        bank.rename(0, &mut a);
+        assert_eq!(a.user_preset, "Copy");
+        assert_eq!(bank.entries.len(), 2);
+        bank.transfer = dir.path().join("test.toml").display().to_string();
+        bank.export(0, &a).unwrap();
+        assert!(bank.export(0, &a).is_err());
+        let mut b = Slot::default();
+        bank.import(1, &mut b).unwrap();
+        assert_eq!(a.patch, b.patch);
+        assert_eq!(bank.pins[1], bank.pins[0]);
+    }
 
     #[test]
     fn shared_bank_survives_restart_and_confirms_replacement_of_latest_revision() {

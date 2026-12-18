@@ -70,10 +70,13 @@ fn a_song_reserves_one_pool() {
         "a sequencer holds one pool"
     );
     assert_eq!(copy, pool, "a tracks copy holds one pool");
-    // the empty song's pool, the three tracks copies, and the rest (devices, queues, snapshots:
-    // 700188 B when measured, task-082)
+    // Account for exactly one fixed stereo history ring, the dub echo and four
+    // short room lines in the player, never one set per song or per scene.
+    // Keep the original one-megabyte ceiling for devices, queues and snapshots.
+    let pad_lines = ((1 << 19) + (1 << 17) + 1051 + 1559 + 1961 + 2593) * size_of::<[f32; 2]>();
+    let reserved = 4 * pool + pad_lines;
     assert!(
-        player > 4 * pool && player < 4 * pool + 1_000_000,
+        player > reserved && player < reserved + 1_000_000,
         "{player}"
     );
 }

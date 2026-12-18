@@ -32,6 +32,8 @@ pub struct Settings {
     pub audio: orb_player::output::Config,
     /// MIDI port, pickup preference and controller assignments (separate from .rbs songs).
     pub midi: crate::midi::Config,
+    /// Imported from the open project only. Never copy these links to machine-wide settings.
+    pub project_links: Vec<crate::midi::Binding>,
     pub sidechain: crate::sidechain::Settings,
     pub closed_hat_level: Option<u8>,
     /// The original's preference "Play Mod Startup Sound" (on by default: the preferences'
@@ -63,6 +65,7 @@ impl Default for Settings {
         Self {
             audio: Default::default(),
             midi: crate::midi::Config::default(),
+            project_links: Vec::new(),
             sidechain: crate::sidechain::Settings::default(),
             closed_hat_level: None,
             startup_sound: true,
@@ -243,9 +246,12 @@ impl Settings {
         let Some(file) = &self.file else {
             return Ok(());
         };
+        let mut local = self.midi.clone();
+        local.bindings.retain(|b| !self.project_links.contains(b));
+        local.ranges.retain(|id, _| local.bindings.iter().any(|b| &b.target == id));
         let text = toml::to_string(&Stored {
             audio: &self.audio,
-            midi: &self.midi,
+            midi: &local,
             sidechain: &self.sidechain,
             closed_hat_level: self.closed_hat_level,
             songs_dir: self.songs_dir.as_deref().and_then(storable),

@@ -137,6 +137,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, Exit> {
                     Some("space") => "space".into(),
                     Some("warp") => "warp".into(),
                     Some("audio") => "audio".into(),
+                    Some("performance") => "performance".into(),
                     Some("trial") => "trial".into(),
                     Some("synth") => "synth".into(),
                     Some("chord") => "chord".into(),
@@ -305,7 +306,7 @@ fn main() -> eframe::Result {
         // the menu bar is above the panel
         .with_inner_size([size[0], size[1] + MENU_H])
         // Keep native rack controls readable when the window is restored from maximized.
-        .with_min_inner_size([1000.0, 650.0 + MENU_H])
+        .with_min_inner_size([860.0, 470.0 + MENU_H])
         .with_maximized(!sized);
     let options = eframe::NativeOptions {
         viewport,
@@ -390,6 +391,7 @@ fn main() -> eframe::Result {
                 }
             });
             if let Some(view) = studio_view {
+                if view=="performance" { app.set_performance(true); }
                 if matches!(view.as_str(), "synth" | "chord") {
                     app.studio.settings.synth_slots[1].enabled = true;
                     if demo && view == "synth" {

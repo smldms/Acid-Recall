@@ -287,6 +287,7 @@ const NO_LOG: u64 = u64::MAX;
 /// The engine's output at the device's rate, channel count and sample format: the body of the
 /// stream's callback, usable without a device.
 pub struct Output {
+    rate:u32,
     audio: Audio,
     channels: usize,
     output_pair: usize,
@@ -413,6 +414,7 @@ impl Output {
             Some(Resample::new(rate)?)
         };
         Ok(Output {
+            rate,
             audio: audio
                 .take()
                 .ok_or_else(|| Error("Audio engine is still held by the previous driver".into()))?,
@@ -426,6 +428,7 @@ impl Output {
     /// The callback: fills `data` (interleaved, the device's channels). A resampler error makes
     /// the rest of this callback silent and is counted ([`crate::Snapshot::output_errors`]).
     pub fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        let started=std::time::Instant::now();
         let ch = self.channels;
         let silent = T::from_sample(0.0f32);
         let mut failed = false;
@@ -457,6 +460,7 @@ impl Output {
                 }
             }
         }
+        self.audio.monitor.record(data.len()/ch,self.rate,started.elapsed());
     }
 
     pub fn audio(&self) -> &Audio {

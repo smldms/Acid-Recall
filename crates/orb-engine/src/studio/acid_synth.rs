@@ -76,6 +76,12 @@ pub struct Patch {
     pub lfo_shape: u8,
     pub transpose_b: i8,
     pub routes: [ModRoute; 4],
+    /// Local macro endpoints can be inverted. Old projects retain identity curves.
+    pub macro_ranges: [[f32; 2]; 4],
+    pub mono: bool,
+    pub glide: f32,
+    /// Optional level compensation and bass-safe stereo spread.
+    pub compensated: bool,
 }
 
 impl Patch {
@@ -89,6 +95,7 @@ impl Patch {
 
     /// Defaults for old projects, leaving the additional stages bypassed.
     pub const INIT: Self = Self {
+        mono: false, glide: 0.0, compensated: false, macro_ranges: [[0.0, 1.0]; 4],
         wave_a: 0.0, wave_b: 0.5, detune: 0.0, mix: 0.5,
         attack: 0.05, release: 0.25, cutoff: 0.75, resonance: 0.0,
         lfo_rate: 0.25, lfo_sync: 0, lfo_division: 9, lfo_depth: 0.0, decay: 0.0, sustain: 1.0,
@@ -192,6 +199,11 @@ impl Slot {
 
     pub(super) fn phrase_fingerprint(&self) -> Option<u64> { self.prepared.fingerprint() }
 
+    pub fn macro_value(&self, index: usize) -> f32 {
+        let [lo, hi] = self.patch.macro_ranges[index];
+        lo + (hi - lo) * self.macros[index]
+    }
+
     pub fn tb_active(&self) -> bool { self.tb_enabled.unwrap_or(!self.enabled) }
 
     pub fn editing_synth(&self) -> bool { self.edit_synth.unwrap_or(self.enabled) }
@@ -294,6 +306,8 @@ impl Slot {
                 route.amount = route.amount.clamp(-1.0, 1.0);
             }
         }
+        p.glide = unit(p.glide);
+        for range in &mut p.macro_ranges { *range = range.map(unit); }
         p.transpose_b = p.transpose_b.clamp(-24, 24);
         p.osc_mode = p.osc_mode.min(4);
         p.fm_algorithm = p.fm_algorithm.min(3);
@@ -439,9 +453,14 @@ pub(super) struct Instrument {
     last_step: Option<i64>,
     last_tick: Option<f64>,
     blend: f32,
+    mono: bool,
+    glide_pitch: f32,
+    side_low: [f32; 2],
+    compensated: bool,
     tb_gain: f32,
     pub(super) dry: Block,
     lfo: f32,
+    pub(super) modulation: f32,
     low: f32,
     band: f32,
     // Modulated short delay for the patch chorus, separate from the stereo width control.
@@ -457,8 +476,9 @@ impl Default for Instrument {
         Self {
             live: super::acid_live::Queue::default(),
             voices: [Voice::default(); VOICES], last_step: None, last_tick: None, blend: 0.0,
+            mono: false, glide_pitch: 0.0, side_low: [0.0; 2], compensated: false,
             tb_gain: 1.0, dry: [0.0; crate::frame::BLOCK],
-            lfo: 0.0, low: 0.0, band: 0.0, chorus_line: [0.0; 1024], chorus_index: 0, chorus_phase: 0.0, history: [0.0; 512], write: 0,
+            modulation: 0.0, lfo: 0.0, low: 0.0, band: 0.0, chorus_line: [0.0; 1024], chorus_index: 0, chorus_phase: 0.0, history: [0.0; 512], write: 0,
         }
     }
 }
@@ -528,6 +548,13 @@ impl Instrument {
             v.live_key = Some(n.key);
             v.live_delay = n.delay;
             v.live_release = n.release;
+            if self.mono {
+                for voice in &mut self.voices {
+                    voice.live_key = None;
+                    voice.retiring = true;
+                    voice.end_tick = f64::NEG_INFINITY;
+                }
+            }
             self.voices[index] = v;
         }
         self.live.refresh();
@@ -551,7 +578,15 @@ impl Instrument {
             reserved[index] = true;
             let mut voice = Self::voice(bank, tuning, note, end_tick);
             voice.sequenced = true;
+            if self.mono {
+                if self.voices.iter().any(|v| v.live_key.is_some()) { return; }
+                for v in &mut self.voices {
+                    v.retiring = true;
+                    v.end_tick = f64::NEG_INFINITY;
+                }
+            }
             self.voices[index] = voice;
+            if self.mono { break; }
         }
     }
 
@@ -595,7 +630,11 @@ impl Instrument {
             self.last_step = None;
         }
         let p = slot.patch;
-        let [timbre, motion, width, _] = slot.macros;
+        if self.mono != p.mono { self.glide_pitch = 0.0; }
+        self.mono = p.mono;
+        self.compensated = p.compensated;
+        let glide_rate = 1.0 / (1.0 + RATE * 0.32 * p.glide * p.glide);
+        let [timbre, motion, width, space]: [f32; 4] = std::array::from_fn(|i| slot.macro_value(i));
         let next_lfo = if p.lfo_sync == 0 {
             (self.lfo + (p.lfo_hz() / RATE) * bus.len() as f32).fract()
         } else {
@@ -618,9 +657,10 @@ impl Instrument {
             _ => (self.lfo * TAU).sin(),
         };
         let lfo = waveform * p.lfo_depth * (0.15 + 0.85 * motion);
+        self.modulation = lfo;
         // Matrix depth belongs to each cable; fixed LFO routing retains its own depth.
         let env = self.voices.iter().map(|v| v.gain).fold(0.0_f32, f32::max);
-        let sources = [0.0, waveform, env, timbre, motion, width, slot.macros[3]];
+        let sources = [0.0, waveform, env, timbre, motion, width, space];
         let mut offsets = [0.0_f32; 6];
         for route in p.routes {
             if let (Some(&value), Some(offset)) = (sources.get(usize::from(route.source)),
@@ -712,6 +752,11 @@ impl Instrument {
                     v.gain *= if v.retiring { release.min(0.94) } else { release };
                     if v.gain < 0.00001 { v.increment = 0.0; continue; }
                 }
+                if p.mono && !v.retiring && p.glide > 0.0 {
+                    if self.glide_pitch <= 0.0 { self.glide_pitch = v.increment; }
+                    self.glide_pitch += (v.increment - self.glide_pitch) * glide_rate;
+                    v.tuned = tuning.prepare(self.glide_pitch, v.level);
+                }
                 let inc_a = v.tuned.a;
                 let inc_b = v.tuned.b;
                 let osc = if p.osc_mode >= 3 {
@@ -749,6 +794,7 @@ impl Instrument {
                 let gain = 1.0 + drive * 6.0;
                 let input = out * gain;
                 out += (input / (1.0 + input.abs()) - out) * drive;
+                if p.compensated { out /= 1.0 + 2.8 * drive * drive; }
             }
             self.chorus_line[self.chorus_index] = out;
             if p.chorus > 0.0 {
@@ -784,7 +830,15 @@ impl Instrument {
         let recent = self.history[(self.write + 512 - 173) & 511];
         self.history[self.write] = sample;
         self.write = (self.write + 1) & 511;
-        f64::from((recent-old) * width * self.blend * 0.22)
+        let mut side = recent - old;
+        if self.compensated {
+            // Two cascaded high-pass stages at 120 Hz in the side path only.
+            for low in &mut self.side_low {
+                *low += (side - *low) * 0.01695;
+                side -= *low;
+            }
+        }
+        f64::from(side * width * self.blend * 0.22)
     }
 
     pub fn gate(&self, tick: f64) -> bool {
@@ -819,6 +873,47 @@ mod tests {
         }
         assert!(LFO_DIVISIONS.contains(&("1/8 triplet", 64)));
         assert!(LFO_DIVISIONS.contains(&("1/8 dotted", 144)));
+    }
+
+    #[test]
+    fn mono_glide_handles_chords_without_writing_macro_positions() {
+        let bank = Bank::new();
+        let mut synth = Instrument::default();
+        let mut slot = Slot { enabled: true, ..Slot::default() };
+        slot.select_factory_preset(super::super::acid_presets::INDUSTRIAL_START + 2);
+        slot.step_ticks = 48;
+        slot.steps[0] = Step {notes:[48, 52, 55, 60], gate_steps: 2};
+        slot.steps[1] = Step {notes:[60, 67, 0, 0], gate_steps: 1};
+        slot.patch.macro_ranges[0] = [1.0,0.0];
+        slot.macros[0] = 0.25;
+        assert_eq!(slot.macro_value(0),0.75);
+        let mut out = [0.0;64];
+        synth.render(&bank,&slot,&mut out,0.0,0.01,true);
+        assert_eq!(synth.voices.iter().filter(|v| v.increment > 0.0).count(),1);
+        let initial = synth.glide_pitch;
+        for i in 1..=80 {
+            synth.render(&bank,&slot,&mut out,i as f64 * 0.64,0.01,true);
+        }
+        assert!(initial < synth.glide_pitch && synth.glide_pitch < 2.0 * initial);
+        assert_eq!(slot.macros[0],0.25);
+        assert!(synth.modulation.abs() > 0.001);
+        assert_eq!(synth.voices.iter().filter(|v| v.increment > 0.0 && !v.retiring).count(),1);
+    }
+
+    #[test]
+    fn industrial_ranges_stay_finite_across_all_macro_extremes() {
+        let bank = Bank::new();
+        let mut slot = Slot { enabled: true, ..Slot::default() };
+        for preset in super::super::acid_presets::INDUSTRIAL_START..super::super::acid_presets::PRESETS.len() {
+            slot.select_factory_preset(preset);
+            let mut synth = Instrument::default();
+            let mut out = [0.0;64];
+            for index in 0..256 {
+                slot.macros = std::array::from_fn(|i| f32::from(((index >> (4+i)) & 1) as u8));
+                synth.render(&bank,&slot,&mut out,index as f64 * 0.64,0.01,true);
+                assert!(out.iter().all(|v| v.is_finite() && v.abs() < 1.0), "preset {preset}");
+            }
+        }
     }
 
     #[test]

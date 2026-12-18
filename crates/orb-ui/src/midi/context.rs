@@ -52,6 +52,7 @@ pub(crate) fn drag_value<'a, N: egui::emath::Numeric>(
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Learn(String),
+    EditMacro(usize),
     Remove(String),
     Range(String, ValueRange),
     MainPanel(String, bool),
@@ -105,6 +106,12 @@ impl MidiMenu for Response {
         }
         self.container_context_menu(|menu| {
             menu.strong(label(id));
+            if let Some(index) = id.strip_prefix("performance.macro")
+                .and_then(|v| v.parse::<usize>().ok()).filter(|v| *v<8)
+                && menu.button("Edit macro / destinations...").clicked() {
+                queue(menu,Action::EditMacro(index));
+                menu.close();
+            }
             if menu.button("MIDI LEARN...").clicked() {
                 queue(menu, Action::Learn(id.into()));
                 menu.close();
@@ -127,10 +134,10 @@ impl MidiMenu for Response {
                 .unwrap_or_default();
             if let Some(binding) = config.bindings.iter().find(|b| b.target == id) {
                 menu.small(format!(
-                    "Input {} / Ch {} / CC {}",
+                    "Input {} / Ch {} / {}",
                     binding.input + 1,
                     binding.channel,
-                    binding.controller
+                    super::performance::source_label(binding.controller)
                 ));
                 if menu.button("Remove MIDI assignment").clicked() {
                     queue(menu, Action::Remove(id.into()));

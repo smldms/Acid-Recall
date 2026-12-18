@@ -72,17 +72,17 @@ jobs:
           Copy-Item target/release/OpenRB-338.exe "$out/ACID-RECALL-V2-Preview.exe"
           if (Test-Path assets/demos/Low-Orbit.recall) { Copy-Item assets/demos/Low-Orbit.recall "$out/Low-Orbit.recall" }
           Copy-Item docs/graphics-startup.md "$out/README-GRAPHICS.md"
+          Copy-Item docs/stage-preview.md,docs/kick-rumble.md,docs/stage-soak.md -Destination $out.FullName
           Copy-Item LICENSE "$out/LICENSE"
           Copy-Item docs/LICENSE-SYMPHONIA.txt "$out/LICENSE-SYMPHONIA.txt"
           "V2 AcidSynth preview - ${{ github.sha }}" | Set-Content "$out/VERSION"
-      - name: Render five factory patches with the native sound engine
+      - name: Render six industrial patches with the native sound engine
         run: cargo run --locked --release -p orb-engine --example soundcheck -- acidsynth-preview/AcidSynth-Soundcheck.wav
-      - name: Capture the demo rack and the AcidSynth editors
+      - name: Capture Studio, Performance and the AcidSynth editors
         if: hashFiles('assets/demos/Low-Orbit.recall') != ''
         shell: pwsh
-        continue-on-error: true
         run: |
-          foreach ($view in @('Low-Orbit','synth','chord')) {
+          foreach ($view in @('Low-Orbit','performance','synth','chord')) {
             $shot = "acidsynth-preview/$view.png"
             $flags = @('--size','1600x1000','--ppp','1','--screenshot',$shot)
             if ($view -eq 'Low-Orbit') {
@@ -105,6 +105,8 @@ jobs:
               $full.Dispose()
             }
           }
+      - name: Exercise the live mix through measure 65
+        run: cargo run --locked --release -p orb-player --example stage_soak -- 110 48000 256
       - name: Run engine, player and interface tests
         run: cargo test --locked -p orb-engine -p orb-player -p orb-ui --no-fail-fast
       - uses: actions/upload-artifact@v4

@@ -461,3 +461,22 @@ fn independent_hats_keep_both_voices_and_separate_levels() {
     d.trigger(CH);
     assert_eq!(d.simple[SIMPLE_CH].v.g, closed_gain);
 }
+
+#[test]
+fn kick_send_isolated_from_snare_and_tracks_voice_level() {
+    let tables = crate::tables::Tables::new();
+    let context = BlockContext {
+        tables: &tables, meter_index: 0, tempo: 150_000, tick: 0, stack_word: None,
+    };
+    for level in [0, 100] {
+        let mut params = DEFAULT_PARAMS;
+        params[BD_LEVEL] = level;
+        let mut drum = device(params, &[row(&[(BD,1),(SD,1)])]);
+        let mut bus = [0.0; 64];
+        drum.step(0, 0, 150_000);
+        drum.process(&mut bus, &context);
+        let stem = drum.kick_stem().unwrap();
+        assert_eq!(stem.iter().any(|&v| v != 0.0), level > 0);
+        assert_ne!(*stem, bus);
+    }
+}

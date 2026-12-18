@@ -935,6 +935,7 @@ impl Link {
     pub fn follow(&mut self, panel: &mut Panel) {
         let s = *self.player.snapshot();
         panel.studio_meters = s.studio_meters;
+        panel.synth_modulation = s.synth_modulation;
         panel.sampler_playheads = s.sampler_playheads;
         self.refresh_tracks();
         // the meters and the running lights follow every call
@@ -1046,4 +1047,9 @@ impl Link {
         self.player.collect_garbage();
         self.follow(panel);
     }
+}
+
+impl Link {
+    pub(crate) fn audio_load(&self)->f32{self.player.audio_load()}
+    pub(crate) fn live_tick(&self)->u64{self.player.scene_tick()}
 }

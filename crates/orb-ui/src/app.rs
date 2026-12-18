@@ -113,6 +113,10 @@ impl Shot {
 }
 
 pub struct App {
+    pub(crate) pads: crate::pads::Pads,
+    pub(crate) scenes: crate::scenes::Scenes,
+    pub(crate) assets_cache: crate::snapshot::Assets,
+    pub(crate) stage: crate::graphite_rack::Stage,
     pub audio_session: Option<orb_player::output::Session>,
     pub audio_preferences: crate::audio::Preferences,
     pub(crate) settlement: u64,
@@ -219,7 +223,11 @@ pub struct App {
 impl App {
     pub fn new(panel: Panel, shot: Option<Shot>) -> Self {
         Self {
+            scenes: Default::default(),
+            assets_cache:Default::default(),
+            pads: Default::default(),
             user_bank: Default::default(),
+            stage: Default::default(),
             studio: crate::studio::StudioUi::default(),
             audio_session: None,
             audio_preferences: Default::default(),
@@ -607,15 +615,18 @@ impl App {
 
     /// Draws the whole panel in the free area of `ui` and handles the input.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.begin_pad_frame(ui);
         if let Some(audio) = &mut self.audio_session {
             audio.poll();
         }
+        self.stage_keys(ui);
         self.audio_preferences_ui(ui.ctx());
         self.panel.restart_on_stop = self.studio.modern;
         self.studio.context = ui.ctx().clone();
         // Settle background open/save before drawing. Flush this frame's edits after the editors.
         self.studio_receive();
         if self.studio.opening {
+            self.clear_pads();
             egui::Modal::new(egui::Id::unique("studio-opening")).show(ui.ctx(), |ui| {
                 ui.heading("Opening Studio project");
                 ui.horizontal(|ui| {
@@ -681,28 +692,7 @@ impl App {
                     .max_rect(avail)
                     .id_salt("native-rack"),
             );
-            rack_ui.add_enabled_ui(enabled, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt("rack-viewport")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let size = Vec2::new(
-                            ui.available_width().max(crate::graphite_rack::WIDTH * 0.9),
-                            ui.available_height()
-                                .max(crate::graphite_rack::HEIGHT * 0.9),
-                        );
-                        let (canvas, _) = ui.allocate_exact_size(size, Sense::hover());
-                        let (sampler, fx) = self.graphite_rack(ui, canvas);
-                        self.graphite_sampler(ui, sampler);
-                        self.graphite_fx(ui, fx);
-                        for (row, rect) in crate::graphite_rack::sidechain_areas(canvas)
-                            .into_iter()
-                            .enumerate()
-                        {
-                            self.graphite_sidechain(ui, rect, row);
-                        }
-                    });
-            });
+            rack_ui.add_enabled_ui(enabled, |ui| self.live_surface(ui, avail));
         } else {
             for (name, x, y) in layout::backgrounds() {
                 if self.studio.modern && x == 526.0 && y >= 148.0 {
@@ -758,6 +748,7 @@ impl App {
             self.studio_rack(ui, &view);
         }
         self.route_studio_midi();
+        self.end_pad_frame(ui);
         self.sync_effects(ui.ctx());
 
         // Send what was done, take what the engine did (the panel follows playback).

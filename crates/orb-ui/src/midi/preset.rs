@@ -135,7 +135,7 @@ impl RoutingPreset {
             }
         }
         for b in &self.bindings {
-            if b.input >= 16 || !(1..=16).contains(&b.channel) || b.controller > 127 {
+            if b.input >= 16 || !(1..=16).contains(&b.channel) || (b.controller > 127 && !super::performance::notes_allowed(&b.target)) {
                 return Err("A MIDI channel or CC number in the file is invalid.".into());
             }
             if kind(&b.target).is_none() {

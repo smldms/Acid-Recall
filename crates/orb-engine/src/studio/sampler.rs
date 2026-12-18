@@ -171,6 +171,7 @@ struct Voice {
 }
 
 pub struct Sampler {
+    pub(super) lane_stems: [[f32; 64]; LANES],
     pub waves: [Option<Box<Wave>>; LANES],
     voices: [[Voice; 4]; LANES],
     tails: [[f64; 2]; LANES],
@@ -210,6 +211,7 @@ impl Default for Sampler {
         }
         Self {
             waves: std::array::from_fn(|_| None),
+            lane_stems: [[0.0; 64]; LANES],
             voices: [[Voice::default(); 4]; LANES],
             tails: [[0.0; 2]; LANES],
             table,
@@ -570,6 +572,7 @@ impl Sampler {
                         }
                     }
                 }
+                self.lane_stems[i][j] = 0.0;
                 let audible = !lane.muted && (!solo || lane.solo);
                 let route = (lane.gater_source, lane.gater_instrument);
                 if self.gater_routes[i] != route {
@@ -618,6 +621,7 @@ impl Sampler {
                         self.gains[i][c] = 0.0;
                     }
                     let value = sample[c] * self.gains[i][c] * self.modulation[i] * duck;
+                    if audible { self.lane_stems[i][j] += (value * 0.5) as f32; }
                     output[c][j] += value;
                     send[c][j] += value * self.sends[i];
                 }

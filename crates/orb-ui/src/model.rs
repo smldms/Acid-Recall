@@ -266,6 +266,7 @@ impl Synth303 {
 pub struct Panel {
     pub restart_on_stop: bool,
     pub studio_meters: [orb_engine::studio::meter::Reading; 8],
+    pub synth_modulation: [f32; 2],
     pub sampler_playheads: [Option<orb_engine::studio::sampler::Playhead>; 8],
     pub transport: Transport,
     pub rows: [Row; 4],
@@ -325,6 +326,7 @@ impl Panel {
         let mut p = Self {
             restart_on_stop: false,
             studio_meters: Default::default(),
+            synth_modulation: [0.0; 2],
             sampler_playheads: [None; 8],
             transport: Transport::default(),
             rows: Default::default(),

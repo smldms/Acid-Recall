@@ -627,7 +627,73 @@ pub const PRESETS: &[(&str, Patch)] = &[
         ],
         ..Patch::INIT
     }),
+    // Keep factory IDs 0–35 immutable. First six are the soundcheck references.
+    ("Industrial / PISTON", PISTON),
+    ("Industrial / COLD STEEL", STEEL),
+    ("Industrial / SIREN", SIREN),
+    ("Industrial / CONCRETE", CONCRETE),
+    ("Industrial / FURNACE", FURNACE),
+    ("Industrial / RATCHET", RATCHET),
+    ("Bass / Diesel", Patch { drive: 0.79, wave_b: 0.98, mix: 0.51, filter_env: 0.84, ..PISTON }),
+    ("Bass / Camshaft", Patch { osc_mode: 2, transpose_b: 12, mix: 0.41, cutoff: 0.31, ..PISTON }),
+    ("Bass / Bore", Patch { wave_a: 0.09, release: 0.22, decay: 0.39, sub: 0.53, ..PISTON }),
+    ("Metal / Anvil", Patch { fm_algorithm: 2, fm_ratios: [1.41, 4.77, 9.02], fm_feedback: 0.37, ..STEEL }),
+    ("Metal / Shavings", Patch { filter_mode: 1, release: 0.29, fm_ratios: [3.19, 2.3, 5.29], ..STEEL }),
+    ("Metal / Plate", Patch { fm_algorithm: 1, fm_index: 0.37, sustain: 0.04, chorus: 0.42, ..STEEL }),
+    ("Lead / Strobe", Patch { lfo_shape: 3, lfo_division: 15, sync: 0.66, lfo_depth: 0.51, ..SIREN }),
+    ("Lead / Klaxon", Patch { transpose_b: 7, osc_mode: 0, lfo_target: 2, lfo_rate: 0.74, glide: 0.1, ..SIREN }),
+    ("Lead / Oscillate", Patch { lfo_target: 0, fold: 0.71, wave_b: 0.46, lfo_division: 10, ..SIREN }),
+    ("Rave / Tunnel", Patch { wave_a: 0.93, filter_env: 0.68, detune: 0.7, chorus: 0.44, ..CONCRETE }),
+    ("Rave / Static", Patch { osc_mode: 1, transpose_b: 7, mix: 0.52, drive: 0.41, ..CONCRETE }),
+    ("Rave / Shout", Patch { filter_mode: 1, resonance: 0.58, release: 0.35, sustain: 0.36, ..CONCRETE }),
+    ("Drone / Cinder", Patch { osc_mode: 3, fm_algorithm: 3, fm_ratios: [1.01, 2.99, 5.5], ..FURNACE }),
+    ("Drone / Plasma", Patch { lfo_division: 2, fold: 0.57, sync: 0.79, chorus: 0.8, ..FURNACE }),
+    ("Drone / Smelter", Patch { osc_mode: 2, wave_b: 0.84, filter_mode: 3, lfo_target: 3, ..FURNACE }),
+    ("Perc / Relay", Patch { filter_mode: 1, fm_index: 0.66, fm_algorithm: 1, ..RATCHET }),
+    ("Perc / Hammer", Patch { fm_ratios: [1.98, 3.04, 4.93], drive: 0.62, decay: 0.22, ..RATCHET }),
+    ("Perc / Spark", Patch { fm_ratios: [4.73, 7.04, 11.4], release: 0.16, cutoff: 0.81, ..RATCHET }),
 ];
+
+pub const INDUSTRIAL_START: usize = 36;
+const fn route(source: u8, dest: u8, amount: f32) -> ModRoute { ModRoute { source, dest, amount } }
+const PISTON: Patch = Patch {
+    wave_a: 0.29, wave_b: 0.68, sub: 0.29, mix: 0.28, drive: 0.48,
+    attack: 0.0, decay: 0.22, sustain: 0.43, release: 0.077,
+    cutoff: 0.27, filter_env: 0.53, resonance: 0.37, mono: true, compensated: true,
+    macro_ranges: [[0.08,0.94],[0.0,1.0],[0.0,0.0],[0.0,0.2]],
+    routes: [route(3,5,0.21),route(4,2,0.12),ModRoute::OFF,ModRoute::OFF], ..Patch::INIT
+};
+const STEEL: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 0, fm_ratios: [1.41, 3.17, 7.11], fm_index: 0.17,
+    fm_feedback: 0.18, mix: 0.81, attack: 0.0, decay: 0.26, sustain: 0.08,
+    release: 0.13, cutoff: 0.64, filter_env: 0.35, drive: 0.17, compensated: true,
+    routes: [route(2,0,0.16),route(3,0,0.35),route(4,1,0.27),ModRoute::OFF], ..Patch::INIT
+};
+const SIREN: Patch = Patch {
+    osc_mode: 4, wave_a: 0.66, wave_b: 0.8, sync: 0.42, fold: 0.18, mix: 0.69,
+    attack: 0.012, decay: 0.3, sustain: 0.73, release: 0.15, cutoff: 0.58, resonance: 0.4,
+    lfo_sync: 1, lfo_division: 12, lfo_target: 1, lfo_depth: 0.39,
+    drive: 0.26, mono: true, glide: 0.32, compensated: true,
+    routes: [route(3,0,0.24),route(4,1,0.31),ModRoute::OFF,ModRoute::OFF], ..Patch::INIT
+};
+const CONCRETE: Patch = Patch {
+    wave_a: 0.67, wave_b: 0.52, detune: 0.41, mix: 0.58, attack: 0.0,
+    decay: 0.32, sustain: 0.22, release: 0.22, cutoff: 0.37, resonance: 0.41,
+    filter_env: 0.52, chorus: 0.29, drive: 0.24, compensated: true,
+    routes: [route(3,2,0.15),route(4,3,0.26),ModRoute::OFF,ModRoute::OFF], ..Patch::INIT
+};
+const FURNACE: Patch = Patch {
+    osc_mode: 4, wave_a: 0.32, wave_b: 0.91, mix: 0.37, fold: 0.19, sync: 0.29,
+    attack: 0.47, release: 0.68, chorus: 0.47, filter_mode: 2, cutoff: 0.14,
+    lfo_sync: 1, lfo_division: 1, lfo_target: 0, lfo_depth: 0.8, compensated: true,
+    routes: [route(1,1,0.12),route(4,0,0.19),route(6,3,0.34),ModRoute::OFF], ..Patch::INIT
+};
+const RATCHET: Patch = Patch {
+    osc_mode: 3, fm_algorithm: 2, fm_ratios: [2.4, 4.71, 8.29], fm_index: 0.48,
+    mix: 0.9, attack: 0.0, decay: 0.17, sustain: 0.0, release: 0.06,
+    cutoff: 0.53, filter_env: 0.51, drive: 0.27, compensated: true,
+    routes: [route(2,4,0.74),route(2,0,0.21),route(4,1,0.27),ModRoute::OFF], ..Patch::INIT
+};
 
 impl super::acid_synth::Slot {
     /// Replace only the sound. Macro positions and the playing phrase belong to the slot.
@@ -648,9 +714,10 @@ mod tests {
     #[test]
     fn every_experimental_sound_survives_project_validation() {
         assert_eq!(PRESETS[EXPERIMENTAL_START - 1].0, "Bass / Relay Shunt");
-        assert_eq!(PRESETS.len() - EXPERIMENTAL_START, 12);
+        assert_eq!(INDUSTRIAL_START - EXPERIMENTAL_START, 12);
+        assert_eq!(PRESETS.len() - INDUSTRIAL_START, 24);
         for (index, (name, patch)) in PRESETS.iter().enumerate().skip(EXPERIMENTAL_START) {
-            assert!(name.starts_with("Experimental / "));
+            if index < INDUSTRIAL_START { assert!(name.starts_with("Experimental / ")); }
             assert!(PRESETS[..index].iter().all(|(n, p)| n != name && p != patch));
             let mut slot = Slot::default();
             let macros = slot.macros;
@@ -675,7 +742,7 @@ mod tests {
             slot.patch = *patch;
             let mut synth = Instrument::default();
             let mut peak = 0.0f32;
-            for block in 0..384 {
+            for block in 0..768 {
                 let mut output = [0.0; 64];
                 synth.render(&bank, &slot, &mut output, f64::from(block) * 0.64, 0.01, true);
                 for sample in output {

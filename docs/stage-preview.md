@@ -1,0 +1,25 @@
+# ACID RECALL • V2 alpha 8
+
+Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through S8, including .orb338 and .recall. Previous applications cannot read S8.
+
+## Two views of one set
+
+F11 toggles fullscreen. F12 switches between Studio and Performance. The arrows cycle rack sizes in Studio. Double-click a machine title to isolate its display and double-click again to restore the previous layout. Solo is separate. In Performance, use the bank letter and 1–8 to change patterns. An unused synth or sampler slot starts as a copy of the active phrase.
+
+TB and SYN audio switches are independent of which editor is open. Right-click a sound parameter to pin it to the rack. Save personal sounds to USER. The 36 previous factory positions are retained. The next six are Piston, Cold Steel, Siren, Concrete, Furnace and Ratchet. The final eighteen are provisional voicings for listening tests. Recheck any hardware CC that selects a sound by scanning the entire bank.
+
+## First transition
+
+1. Set 150 BPM, enable the 909 BD and choose Bunker with the 909 source. Start with low Depth. Bring in TB A. Press STORE, then memory 1.
+2. Select Cold Steel, mute the 808, target the percussion and raise MUTATE to 35%. The kick is protected by default. STORE into 2. Selecting a slot by itself only selects it. An occupied memory needs confirmation. Use Undo to recover the last overwrite.
+3. Select 1 and assign A, then select 2 and assign B. Enable the targets you want. Choose FULL, SOUND or PATTERN. Set 16 bars and start AUTO. Moving the fader takes over. FLIP exchanges the ends without moving the audible mix. Engine and incompatible length changes wait for the next bar.
+4. Ride Pressure and Space, then try Roll and Dub Echo. CLEAR FX releases the pads. Check the separate safety steps for SILENCE in stage-soak.md before use.
+5. For a drop, mute the 909, select 1, check the 909 target and choose 1 BAR. Press RECALL during the last bar of the break. Escape cancels an outstanding request. TEMP auditions on hold and queues a return on release.
+
+Recall uses the project's resident samples and impulse response. Replacing an asset used by a memory can invalidate it. Reload the original audio or overwrite that memory deliberately. Tempo, transport, master level and momentary gestures stay live. Open LOCK / OPTIONS for operation-specific protections. NEW changes the mutation seed, RESET returns to the reference, KEEP adopts the variation. Use the options panel to undo a Keep.
+
+## Controllers and limits
+
+Right-click performance controls for learning and assignment. Choose a bank without changing its values. After switching banks or recalling a scene, bring the physical control through the current value. Edit macro destinations by right-clicking a macro. SILENCE has a separate, disabled-by-default session binding.
+
+Quantized Recall prepares an audio transaction before its boundary. Continuous Morph and Mutate changes follow the UI and sixteenth-note grid. Check them under real display and audio load. The included sound check and the offline rehearsal described in stage-soak.md do not establish device latency, reliability of MIDI Clock or subjective sound quality. See kick-rumble.md for routing and README-GRAPHICS.md for DX12.

@@ -13,6 +13,7 @@ const EXTENDED_SYNTH_MAGIC: &[u8; 8] = b"ORB338S4";
 const HYBRID_SYNTH_MAGIC: &[u8; 8] = b"ORB338S5";
 const BAR_RATE_MAGIC: &[u8; 8] = b"ORB338S6";
 const MODULAR_RACK_MAGIC: &[u8; 8] = b"ORB338S7";
+const PERFORMANCE_MAGIC: &[u8;8]=b"ORB338S8";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
@@ -33,6 +34,14 @@ pub fn save_path(path: &Path) -> PathBuf {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Metadata {
+    #[serde(default, skip_serializing_if="super::live_patterns::LivePatterns::is_default")]
+    pub(crate) live_patterns: super::live_patterns::LivePatterns,
+    #[serde(default,skip_serializing_if="crate::scenes::Bank::is_default")]
+    pub(crate) scenes:crate::scenes::Bank,
+    #[serde(default,skip_serializing_if="crate::live_macros::MacroBank::is_default")]
+    pub(crate) macros:crate::live_macros::MacroBank,
+    #[serde(default)]
+    pub(crate) midi:crate::live_macros::ProjectMidi,
     pub names: [String; 8],
     pub ir_name: String,
     pub closed_hat: Option<u8>,
@@ -113,7 +122,15 @@ impl Project {
             !slot.user_preset.is_empty() || slot.tb_enabled.is_some() || slot.edit_synth.is_some()
                 || slot.patch.lfo_sync != init.lfo_sync || slot.patch.lfo_division != init.lfo_division
         });
-        let version = if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
+        let performance=!self.metadata.live_patterns.is_default() || !self.metadata.scenes.is_default() || !self.metadata.macros.is_default()
+            || self.metadata.midi!=Default::default()
+            || self.metadata.settings.filters != [500;5]
+            || !self.metadata.settings.rumble.is_default()
+            || self.metadata.settings.synth_slots.iter().any(|slot| {
+                let p=slot.patch;
+                slot.preset>=36 || p.mono || p.compensated || p.glide!=0. || p.macro_ranges!=orb_engine::studio::acid_synth::Patch::INIT.macro_ranges
+            });
+        let version = if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
         let mut out = version.to_vec();
         let metadata = toml::to_string(&self.metadata).map_err(|e| e.to_string())?;
         if metadata.len() > MAX_METADATA_BYTES {
@@ -136,22 +153,27 @@ impl Project {
             }
             put(&mut out, &bytes)?;
         }
+        if out.len()>MAX_BYTES{return Err("Studio project exceeds 256 MiB".into())}
         Ok(out)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC]
+        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC]
             .iter().any(|magic| bytes.starts_with(&magic[..]))
         {
-            return Err("Not a supported Studio project (expected ORB338S2 through ORB338S7)".into());
+            return Err("Not a supported Studio project (expected ORB338S2 through ORB338S8)".into());
         }
-        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC);
+        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC);
         let mut bytes = &bytes[8..];
         let mut metadata: Metadata = toml::from_str(
             std::str::from_utf8(take(&mut bytes, MAX_METADATA_BYTES)?).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         metadata.main_panel.sanitize();
+        metadata.live_patterns.validate()?;
+        for scene in metadata.scenes.snapshots(){ scene.validate()?; }
+        metadata.scenes.sanitize();
+        metadata.macros.sanitize();
         if legacy_bar_grid {
             for slot in &mut metadata.settings.synth_slots {
                 slot.migrate_legacy_bar_grid();
@@ -349,6 +371,8 @@ mod tests {
         }
         let project = Project {
             metadata: Metadata {
+                live_patterns: Default::default(),
+                scenes:Default::default(), macros:Default::default(),midi:Default::default(),
                 settings,
                 main_panel: Default::default(),
                 names: std::array::from_fn(|i| format!("Lane {i}")),

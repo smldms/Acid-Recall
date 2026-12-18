@@ -136,7 +136,7 @@ macro_rules! field {
 }
 use Domain::{Bipolar, Choice, Ratio, Semitones, Unit};
 
-pub(super) static FIELDS: &[Field] = &[
+pub(crate) static FIELDS: &[Field] = &[
     field!("timbre", "Timbre", Unit, macros[0]),
     field!("movement", "Movement", Unit, macros[1]),
     field!("width", "Width", Unit, macros[2]),
@@ -155,6 +155,7 @@ pub(super) static FIELDS: &[Field] = &[
     field!("sub", "Sub oscillator", Unit, patch.sub),
     field!("drive", "Drive", Unit, patch.drive),
     field!("chorus", "Chorus", Unit, patch.chorus),
+    field!("glide", "Mono glide", Unit, patch.glide),
     field!("lfo_rate", "LFO rate", Unit, patch.lfo_rate),
     field!("lfo_sync", "LFO tempo sync", Domain::Switch, patch.lfo_sync),
     field!("lfo_division", "LFO tempo division", Choice((LFO_DIVISIONS.len() - 1) as u8), patch.lfo_division),
@@ -208,17 +209,17 @@ pub(crate) const MAX_PINS: usize = 16;
 impl MainPanel {
     pub fn is_default(&self) -> bool { self.0.iter().all(Vec::is_empty) }
 
-    pub fn fields(&self, row: usize) -> impl Iterator<Item = &'static Field> + '_ {
+    pub(crate) fn fields(&self, row: usize) -> impl Iterator<Item = &'static Field> + '_ {
         self.0[row].iter().filter_map(|key| FIELDS.iter().find(|f| f.id == key))
     }
 
     pub fn count(&self, row: usize) -> usize { self.0[row].len() }
 
-    pub fn has(&self, row: usize, field: &Field) -> bool {
+    pub(crate) fn has(&self, row: usize, field: &Field) -> bool {
         self.0[row].iter().any(|key| key == field.id)
     }
 
-    pub fn update(&mut self, row: usize, field: &Field, add: bool) -> bool {
+    pub(crate) fn update(&mut self, row: usize, field: &Field, add: bool) -> bool {
         let entries = &mut self.0[row];
         let at = entries.iter().position(|key| key == field.id);
         match (add, at) {
@@ -227,6 +228,13 @@ impl MainPanel {
             _ => return false,
         }
         true
+    }
+
+    pub fn layout(&self, row: usize) -> &[String] { &self.0[row] }
+
+    pub fn set_layout(&mut self, row: usize, layout: Vec<String>) {
+        self.0[row] = layout;
+        self.sanitize();
     }
 
     pub fn sanitize(&mut self) {

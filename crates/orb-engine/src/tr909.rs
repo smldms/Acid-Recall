@@ -177,6 +177,7 @@ pub struct Tr909 {
     closed_hat_level: Option<u8>,
     /// Optional sidechain event bookkeeping; independent of the original DSP state.
     kicks: u64,
+    kick_audio: Block,
     /// Logical instrument hits, indexed by the native pattern column (0 is accent).
     triggers: [u64; 12],
     /// `+4` (CDevice): the tick of the bar the pattern started at (song mode).
@@ -245,6 +246,7 @@ impl Tr909 {
             independent_hats: false,
             closed_hat_level: None,
             kicks: 0,
+            kick_audio: [0.0; 64],
             triggers: [0; 12],
             pat_start: 0,
             params: DEFAULT_PARAMS,
@@ -682,6 +684,7 @@ impl ChannelDevice for Tr909 {
     fn closed_hat_level(&self) -> u8 {
         self.closed_hat_level.unwrap_or(self.live[HH_LEVEL])
     }
+    fn kick_stem(&self) -> Option<&Block> { Some(&self.kick_audio) }
     fn kick_count(&self) -> u64 {
         self.kicks
     }
@@ -730,6 +733,8 @@ impl ChannelDevice for Tr909 {
         for v in &mut self.filter {
             v.process(bus);
         }
+        // Both BD filter tails have rendered. No snare, tom or cymbal yet.
+        self.kick_audio = *bus;
         self.dual.process(bus);
         let [lt, mt, ht, cc, rc] = &mut self.pitched;
         lt.process(bus);

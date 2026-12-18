@@ -38,6 +38,44 @@ fn rack_button(
     response
 }
 
+fn shape_tb(bytes: &mut [u8], layer: super::Layer, seed: u64) {
+    let count = usize::from(bytes[1].clamp(1,16));
+    let mut rng = Rng(seed);
+    for step in bytes[2..].chunks_exact_mut(6).take(count) {
+        if step[5] != 0 { continue; }
+        if !rng.chance(layer.density) { step[5] = 1; step[1] = 0; continue; }
+        let octave = (step[3] as i8 - step[4] as i8 + layer.octave).clamp(-1,1);
+        step[3] = u8::from(octave > 0);
+        step[4] = u8::from(octave < 0);
+    }
+}
+
+fn shape_pad(steps: &mut [orb_engine::studio::acid_synth::Step], layer: super::Layer,
+             seed: u64, ticks: usize, tb: &[Vec<u8>; 2], answer: bool) {
+    let mut rng = Rng(seed);
+    for (i,s) in steps.iter_mut().enumerate() {
+        if s.notes == [0;4] {continue;}
+        if !rng.chance(layer.density) { *s = Default::default(); continue; }
+        for n in &mut s.notes {
+            if *n == 0 { continue; }
+            let mut pitch = i16::from(*n) + 12 * i16::from(layer.octave);
+            while pitch > 119 { pitch -= 12; }
+            while pitch < 24 { pitch += 12; }
+            *n = pitch as u8;
+        }
+        // Leave the final subdivision before a TB accent empty. Keep the attack and
+        // voicing unchanged, including on an odd grid shared with a different TB loop.
+        if answer && s.gate_steps > 1 {
+            let at = (i + usize::from(s.gate_steps)) * ticks / 48;
+            let accent = tb.iter().any(|b| {
+                let idx = 2 + 6 * (at % usize::from(b[1].clamp(1,16)));
+                b[idx+2] != 0 && b[idx+5] == 0
+            });
+            if accent { s.gate_steps -= 1; }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Destination {
     LocalPad,
@@ -80,16 +118,25 @@ impl App {
 
         let active = std::array::from_fn(|i| slots[i].enabled || (i == row && slots[i].editing_synth()));
         let mut composition = joint.then(|| joint_phrases(options, slots, active, seed));
+        let lengths = [original[0][1], original[1][1]];
+        let mut pair = if linked { tb_pair_lengths(options, lengths, seed) } else { original.clone() };
+        for (i,bytes) in pair.iter_mut().enumerate() {
+            if self.generator.layers[i].locked || (!joint && !reverse && slots[i].tb_active()) {
+                bytes.clone_from(&original[i]);
+            }
+        }
         let mut pads = Vec::new();
         if !reverse {
             for (index, slot) in slots.iter().enumerate() {
                 let participating = if joint { active[index] } else { index == row };
-                if !participating { continue; }
+                if !participating || self.generator.layers[2+index].locked { continue; }
                 let upper = linked && index == 1 && slots[0].enabled;
-                let after = match &mut composition {
+                let mut after = match &mut composition {
                     Some(parts) => std::mem::take(&mut parts[index]),
                     None => linked_phrase(options, &riffs, slot, seed, upper),
                 };
+                shape_pad(&mut after, self.generator.layers[2+index], seed ^ (index+2) as u64,
+                    slot.ticks_per_step() as usize, &pair, linked && self.generator.answer_accents);
                 pads.push(PadChange {
                     row: index, length: slot.length, ticks: slot.ticks_per_step(),
                     before: (0..slot.step_count()).map(|i| slot.step(i)).collect(),
@@ -126,17 +173,21 @@ impl App {
                 fallback = key_phrase;
                 sources = vec![&fallback];
             }
-            let lengths = [original[0][1], original[1][1]];
-            let pair = tb_pair_lengths(options, lengths, seed);
+
             for (i, mut after) in pair.into_iter().enumerate() {
-                if !joint && !reverse && slots[i].tb_active() { continue; }
+                if self.generator.layers[i].locked || (!joint && !reverse && slots[i].tb_active()) { continue; }
                 fit_to_chords(&mut after, tuning[i], &sources, seed.wrapping_add(i as u64));
+                shape_tb(&mut after, self.generator.layers[i], seed ^ i as u64);
                 // Off-grid notes are dormant when the TB pattern is shorter than sixteen.
                 let active_end = 2 + usize::from(lengths[i].clamp(1, 16)) * 6;
                 after[active_end..].copy_from_slice(&original[i][active_end..]);
                 after[0] = original[i][0];
                 changes.push(Change { row: i, pattern: patterns[i], before: original[i].clone(), after });
             }
+        }
+        if pads.is_empty() && changes.is_empty() {
+            self.generator.notice = Some("Target layers are locked.".into());
+            return;
         }
         for change in &changes {
             self.panel.replace_pattern(change.row, change.pattern, change.after.clone());
@@ -237,7 +288,7 @@ impl App {
         } else {
             vec![(row, drum_pattern(options, row == 2, length, seed))]
         };
-        let tuning = if linked {
+        let tuning = if linked && self.generator.layers[..2].iter().all(|l| !l.locked) {
             let before = [
                 self.panel.knob("tb303_1.tune"),
                 self.panel.knob("tb303_2.tune"),
@@ -251,6 +302,11 @@ impl App {
         };
         let mut changes = Vec::new();
         for (r, mut bytes) in generated {
+            if r < 2 {
+                let layer = self.generator.layers[r];
+                if layer.locked {continue;}
+                shape_tb(&mut bytes, layer, seed ^ r as u64);
+            }
             let pattern = self.panel.rows[r].pattern;
             let before = self.generator_before(r, pattern);
             let pattern_shuffle = if linked {
@@ -274,6 +330,10 @@ impl App {
                 before,
                 after: bytes,
             });
+        }
+        if changes.is_empty() {
+            self.generator.notice = Some("Target layers are locked.".into());
+            return;
         }
         self.generator.undo = Some(Undo { changes, tuning, pads: Vec::new() });
         self.generator.notice = Some(if linked {
@@ -459,6 +519,17 @@ impl App {
                         });
                 });
                 ui.checkbox(&mut o.link_tb, "LINK instrument slots");
+                ui.collapsing("Layer locks, density and octave", |ui| {
+                    ui.checkbox(&mut self.generator.answer_accents, "Leave space for TB accents");
+                    for (layer, name) in self.generator.layers.iter_mut().zip(["TB A","TB B","SYN A","SYN B"]) {
+                        ui.horizontal(|ui| {
+                            ui.label(name);
+                            ui.checkbox(&mut layer.locked, "Lock");
+                            ui.add(egui::Slider::new(&mut layer.density, 0..=100).suffix("%"));
+                            ui.add(egui::DragValue::new(&mut layer.octave).range(-1..=1).prefix("Oct "));
+                        });
+                    }
+                });
                 ui.small("Linked Random composes both TBs and the active synth phrases together. Use Chord Lab to generate in just one direction.");
                 ui.add(egui::Slider::new(&mut o.density, 0..=100).text("Notes (%)"));
                 ui.add(egui::Slider::new(&mut o.accents, 0..=100).text("Accents (%)"));
@@ -542,6 +613,25 @@ impl App {
 mod pad_tests {
     use crate::{app::App, model::Panel};
     use orb_engine::studio::acid_synth::{PhraseLength, Step};
+
+    #[test]
+    fn linked_layer_locks_and_density_preserve_unselected_patterns() {
+        let mut app = App::new(Panel::new(),None);
+        for slot in &mut app.studio.settings.synth_slots { slot.enabled = true; }
+        let tb = app.panel.pattern_bytes(0);
+        let b = app.studio.settings.synth_slots[1].clone();
+        app.generator.options.link_tb = true;
+        app.generator.layers[0].locked = true;
+        app.generator.layers[3].locked = true;
+        app.generator.layers[1].density = 0;
+        app.generator.layers[2].density = 0;
+        app.random_pattern_with_seed(0,456);
+        assert_eq!(tb,app.panel.pattern_bytes(0));
+        assert_eq!(b,app.studio.settings.synth_slots[1]);
+        assert!(super::super::steps303(&app.panel.pattern_bytes(1)).iter().all(|s|s.rest));
+        assert!(app.studio.settings.synth_slots[0].steps.iter().all(|s| s.notes == [0;4]));
+        assert!(app.undo_random());
+    }
 
     #[test]
     fn switching_editor_preserves_independent_layer_power_and_selects_the_unlinked_target() {

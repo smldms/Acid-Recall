@@ -1,6 +1,8 @@
 //! Optional Studio instruments and convolution send. Legacy frames have no Studio instance.
 
 pub mod acid_synth;
+mod filter;
+fn neutral_filters()->[u16;5]{[500;5]}
 pub mod acid_live;
 pub mod acid_presets;
 pub mod audio_file;
@@ -12,6 +14,7 @@ mod fft;
 pub mod meter;
 mod mp3;
 pub mod sampler;
+pub mod rumble;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +48,10 @@ fn clean(value: f64) -> f64 {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
+    #[serde(default="neutral_filters")]
+    pub filters:[u16;5],
+    #[serde(default, skip_serializing_if = "rumble::Rumble::is_default")]
+    pub rumble: rumble::Rumble,
     #[serde(default)]
     pub synth_slots: [acid_synth::Slot; 2],
     /// Shared immutable banks; replacements retain the old bank until UI garbage collection.
@@ -68,6 +75,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            rumble: Default::default(),
+            filters:neutral_filters(),
             synth_slots: Default::default(),
             drum_patterns: std::array::from_fn(|_| std::sync::Arc::default()),
             drum_gain_db: [0.0; 2],
@@ -90,6 +99,8 @@ impl Settings {
             slot.sanitize();
             slot.prepare_phrase();
         }
+        self.rumble.sanitize();
+        self.filters=self.filters.map(|x|x.min(1000));
         self.sampler_bus.sanitize();
         fn finite(v: f64, lo: f64, hi: f64) -> f64 {
             if v.is_finite() { v.clamp(lo, hi) } else { lo }
@@ -114,6 +125,8 @@ impl Settings {
 }
 
 pub struct Studio {
+    dj_filters:[filter::Filter;6],
+    rumble: rumble::Return,
     synth_bank: acid_synth::Bank,
     synths: [acid_synth::Instrument; 2],
     meters: [meter::Meter; 8],
@@ -178,8 +191,10 @@ impl Studio {
     /// Prepare on a worker/UI thread, then transfer the box to the player.
     pub fn new(convolver: Box<Convolver>) -> Self {
         Self {
+            rumble: Default::default(),
             synth_bank: acid_synth::Bank::new(),
             synths: Default::default(),
+            dj_filters:Default::default(),
             drum_gain: [1.0; 2],
             meters: Default::default(),
             settings: Box::default(),
@@ -245,6 +260,11 @@ impl Studio {
         old
     }
 
+    /// Last LFO values applied by the two synth engines. Read-only telemetry.
+    pub fn synth_modulation(&self) -> [f32; 2] {
+        std::array::from_fn(|i| self.synths[i].modulation)
+    }
+
     pub fn live_note(&mut self, slot: usize, event: acid_live::Event, tick: f64, advance: f64) {
         if let Some(instrument) = self.synths.get_mut(slot)
             && self.settings.synth_slots[slot].enabled
@@ -271,12 +291,17 @@ impl Studio {
             let slot = &self.settings.synth_slots[c];
             let layered = slot.tb_active();
             let synth = if layered { self.synths[c].dry[j] } else { mono };
-            let side = self.synths[c].spread(synth, slot.macros[2]);
+            let side = self.synths[c].spread(synth, slot.macro_value(2));
             left += side * gl;
             right -= side * gr;
             if layered {
                 isolated = Some(((f64::from(synth) + side) * gl, (f64::from(synth) - side) * gr));
             }
+        }
+        // Match the native fader ramp without hard-panning the low end or
+        // leaking the other drum voices through the strip inserts.
+        if (2..4).contains(&c) {
+            self.rumble.bd[c - 2][j] *= (gl.max(gr) * self.drum_gain[c - 2]) as f32;
         }
         self.route_channel(c, j, left, right, isolated);
         (left, right)
@@ -287,12 +312,23 @@ impl Studio {
         (slot.tb_active() && native) || (slot.enabled && self.synths[c].gate(tick))
     }
 
+    /// Post-voice, pre-insert kick audio. The standalone renderer uses this same send.
+    pub fn kick_stem(&mut self, drum: usize, samples: &crate::frame::Block) {
+        if let Some(tap) = self.rumble.bd.get_mut(drum) { *tap = *samples; }
+    }
+
+    pub fn set_rumble_tempo(&mut self, bpm: f32) {
+        if bpm.is_finite() { self.rumble.bpm = bpm.clamp(20.0, 500.0); }
+    }
+
     pub fn begin(&mut self) {
+        self.rumble.bd = [[0.0; 64]; 2];
         self.send = [[0.0; 64]; 2];
     }
 
     /// Smoothed output trim after inserts, before meters and sends; legacy frames skip it.
     pub fn trim_drum(&mut self, channel: usize, audio: &mut crate::frame::Block) {
+        self.dj_filters[channel].run(audio, self.settings.filters[channel], |s|s as f32);
         let Some(index) = channel.checked_sub(2).filter(|&i| i < 2) else {
             return;
         };
@@ -349,7 +385,7 @@ impl Studio {
         let target = if self.settings.enabled {
             let send = self.settings.sends[channel];
             if channel < 2 && self.settings.synth_slots[channel].enabled {
-                let space = f64::from(self.settings.synth_slots[channel].macros[3]);
+                let space = f64::from(self.settings.synth_slots[channel].macro_value(3));
                 send + (1.0 - send) * space
             } else { send }
         } else {
@@ -410,6 +446,7 @@ impl Studio {
         )>,
         delay: &mut crate::frame::Block,
     ) {
+        for (i,buf) in self.sampler_bus.dry.iter_mut().enumerate(){self.dj_filters[i+4].run(buf,self.settings.filters[4],|s|s);}
         self.sampler_bus
             .route(self.settings.sampler_bus, distortion, delay, &mut self.send);
     }
@@ -501,5 +538,8 @@ impl Studio {
                 right[j] = (f64::from(right[j]) + add[1]) as f32;
             }
         }
+        let bus = self.settings.sampler_bus;
+        self.rumble.mix(&self.settings.rumble, &self.sampler.lane_stems,
+            if bus.enabled { bus.gain as f32 } else { 0.0 }, left, right);
     }
 }

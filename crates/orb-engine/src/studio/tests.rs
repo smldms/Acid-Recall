@@ -41,6 +41,20 @@ fn both_tb_and_acidsynth_pairs_sum_independently_before_channel_inserts() {
     let acid = run(off, on);
     let both = run(on, on);
     let crossed = run([true, false], [false, true]);
+    for mask in 0u8..16 {
+        let tbs = [mask & 1 != 0, mask & 2 != 0];
+        let synths = [mask & 4 != 0, mask & 8 != 0];
+        let actual = run(tbs, synths);
+        for row in 0..2 {
+            let expected = match (tbs[row], synths[row]) {
+                (false, false) => silent[row],
+                (true, false) => native[row],
+                (false, true) => acid[row],
+                (true, true) => both[row],
+            };
+            assert_eq!(actual[row], expected, "combination {mask} row {row}");
+        }
+    }
     assert_eq!(silent, [[0.0; 64]; 2]);
     assert_eq!(crossed, [native[0], acid[1]]);
     for row in 0..2 {
@@ -468,4 +482,35 @@ fn release_performance_with_six_second_ir_and_32_sampler_voices() {
         elapsed < 4.0,
         "Studio render is unexpectedly slow: {elapsed:.3} s"
     );
+}
+
+#[test]
+fn rumble_sample_pickoff_respects_lane_gain_mute_and_solo() {
+    let mut sampler = Sampler::default();
+    let mut lanes: [Lane; 8] = Default::default();
+    for (i, sample) in [(0, 0.6), (7, -0.5)] {
+        sampler.replace(i, Some(Box::new(audio_file::Wave {
+            frames: vec![[sample; 2]; 4096],
+        })));
+        sampler.audition(i);
+    }
+    let render = |s: &mut Sampler, lanes: &[Lane; 8]| {
+        s.process(lanes, 0.0, 0.01, false, &mut [[0.0; 64]; 2], &mut [[0.0; 64]; 2]);
+        s.lane_stems
+    };
+    let both = render(&mut sampler, &lanes);
+    assert!(both[0][63] > 0.0 && both[7][63] < 0.0);
+    assert_eq!(both[3], [0.0; 64]);
+    lanes[0].muted = true;
+    let muted = render(&mut sampler, &lanes);
+    assert_eq!(muted[0], [0.0; 64]);
+    assert!(muted[7][63] < 0.0);
+    lanes[0].muted = false;
+    lanes[0].solo = true;
+    let solo = render(&mut sampler, &lanes);
+    assert_eq!(solo[7], [0.0; 64]);
+    assert!(solo[0][63] > 0.0);
+    lanes[0].gain = 0.0;
+    let fading = render(&mut sampler, &lanes);
+    assert!(fading[0][63] < solo[0][63]);
 }

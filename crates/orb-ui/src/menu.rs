@@ -617,6 +617,15 @@ impl App {
             STANDARD.into(),
             Kit::Standard,
         );
+        // A new Studio set opts in. Imported songs and saved projects keep
+        // their original timbres, including the artist's choice of inserts.
+        if self.studio.modern {
+            // The IRON voices cannot be represented in a bare .rbs.
+            self.studio.content = true;
+            self.studio.settings.iron = [true; 2];
+            self.studio.settings.drive_model = 2;
+            self.studio_mirror();
+        }
     }
 
     /// File > New: with unsaved changes first asks what to do with them.

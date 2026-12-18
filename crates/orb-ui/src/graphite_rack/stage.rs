@@ -542,7 +542,14 @@ impl App {
         } else {
             (
                 MACHINES[row].into(),
-                format!("{} steps", self.drum_length(row)),
+                if self.iron_active(row) {
+                    let i = if row == 2 { self.panel.inst808 } else { self.panel.inst909 };
+                    let (name, native) = self.drum_labels(row, i);
+                    let kit = if name == native { "IRON" } else { name };
+                    format!("{kit} · {} steps", self.drum_length(row))
+                } else {
+                    format!("{} steps", self.drum_length(row))
+                },
             )
         }
     }
@@ -1017,6 +1024,10 @@ impl App {
         let synth = row < 2 && self.studio.settings.synth_slots[row].editing_synth();
         for i in 0..4 {
             let region = cell(i + 3);
+            if matches!(row, 2 | 3) && i == 3 {
+                self.drum_kit_switch(ui, rack, row, region);
+                continue;
+            }
             let side = region.height().min(region.width() * 0.49);
             let dial = Rect::from_center_size(
                 region.left_center() + vec2(side * 0.5 + (region.width() - 2.0 * side) * 0.25, 0.0),
@@ -1039,13 +1050,14 @@ impl App {
                 ][i];
                 (format!("tb303_{}.{key}", row + 1), name)
             } else if row < 4 {
-                let (key, name) = [
-                    ("bd_level", "BD"),
-                    ("bd_decay", "DEC"),
-                    ("sd_level", "SD"),
-                    ("ch_level", "CH"),
-                ][i];
-                (format!("{}.{key}", ["tr808", "tr909"][row - 2]), name)
+                let (id, name) = if i < 2 {
+                    self.quick_drum_pair(row)[i]
+                } else if row == 2 {
+                    ("tr808.cp_level", self.drum_labels(2, 7).0)
+                } else {
+                    ("tr909.cp_level", "CLAP")
+                };
+                (id.to_owned(), name)
             } else {
                 let key = ["pan", "delay", "send", "dist"][i];
                 (format!("sampler.{key}"), ["PAN", "DLY", "REV", "DIST"][i])
@@ -1079,7 +1091,11 @@ impl App {
                     dirty = true;
                 }
             } else {
-                self.rack_knob(ui, rack, &id, "", dial);
+                if super::iron::TAIL.contains(&id.as_str()) {
+                    self.tail_knob(ui, rack, row, dial, "");
+                } else {
+                    self.rack_knob(ui, rack, &id, "", dial);
+                }
             }
             ui.painter().text(
                 label_area.center(),

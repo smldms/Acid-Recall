@@ -26,6 +26,7 @@ use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
 use crate::seq::TrackMut;
+use crate::studio::iron;
 use crate::tables::data::{
     TR909_BD_ATTACK, TR909_SD_NOISE_SAMPLE, TR909_SD_NOISE_SEQ, TR909_SD_SAMPLE,
 };
@@ -175,6 +176,10 @@ pub struct Tr909 {
     /// Pattern-mode origin after a Studio pattern change. Seeks restore absolute phase.
     extended_origin: i32,
     independent_hats: bool,
+    /// Studio-only settings, outside the vintage controller bytes. Latched per hit.
+    iron: bool,
+    iron_bank: iron::Bank,
+    ride_multiplier: f32,
     closed_hat_level: Option<u8>,
     /// Optional sidechain event bookkeeping; independent of the original DSP state.
     kicks: u64,
@@ -246,6 +251,9 @@ impl Tr909 {
             drum_bank: None,
             extended_origin: 0,
             independent_hats: false,
+            iron: false,
+            iron_bank: iron::Bank::new(1),
+            ride_multiplier: 1.0,
             closed_hat_level: None,
             kicks: 0,
             kick_audio: [0.0; 64],
@@ -390,10 +398,14 @@ impl Tr909 {
         };
         let l = level as f64;
         let g = st(((l * (l * LEVEL_SCALE as f64)) * kv as f64) * self.gain as f64);
-        let m = self.dt(decay);
+        let m = if i == RC { self.ride_multiplier } else { self.dt(decay) };
         // `mov dx, word_1014E54C[eax*2]`
         let step = self.tom_step[tune as usize & 127] as u32;
-        let s = self.sample(sample);
+        let s = if self.iron && matches!(i, LT | MT | HT | CC) {
+            self.iron_bank.voice(i)
+        } else {
+            self.sample(sample)
+        };
         self.pitched[voice].trigger(s, g, m, 0, step);
     }
 
@@ -683,6 +695,13 @@ impl ChannelDevice for Tr909 {
     fn drum_trigger_count(&self, voice: usize) -> u64 {
         self.triggers.get(voice).copied().unwrap_or(0)
     }
+    fn set_studio_kit(&mut self, iron: bool, decay: u8) {
+        self.iron = iron;
+        // The ride is much longer than a hat. A cubic taper gives ~52 ms
+        // to −60 dB at minimum, ~430 ms midway and the native tail at 127.
+        let cut = f32::from(127 - decay.min(127)) / 127.0;
+        self.ride_multiplier = 1.0 - 0.006 * cut * cut * cut;
+    }
     fn set_independent_hats(&mut self, independent: bool) {
         self.independent_hats = independent;
         if independent && self.closed_hat_level.is_none() {
@@ -759,5 +778,10 @@ impl ChannelDevice for Tr909 {
         }
         cc.process(bus);
         rc.process(bus);
+        // A fast gate on a long ride can otherwise spend hundreds of
+        // blocks multiplying subnormal gains. Native ride has m == 1.
+        if rc.v.m < 1.0 && rc.v.g.abs() < 1e-10 {
+            rc.silence();
+        }
     }
 }

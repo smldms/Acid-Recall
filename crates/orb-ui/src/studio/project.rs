@@ -15,6 +15,9 @@ const BAR_RATE_MAGIC: &[u8; 8] = b"ORB338S6";
 const MODULAR_RACK_MAGIC: &[u8; 8] = b"ORB338S7";
 const PERFORMANCE_MAGIC: &[u8;8]=b"ORB338S8";
 const CYCLES_MAGIC: &[u8; 8] = b"ORB338S9";
+// Hex A keeps the eight-byte signature. Old readers must not silently
+// substitute classic drums and the old saturation when opening an IRON set.
+const IRON_MAGIC: &[u8; 8] = b"ORB338SA";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
@@ -149,7 +152,12 @@ impl Project {
             || self.metadata.live_patterns.has_short_cycles()
             || self.metadata.scenes.has_names()
             || self.metadata.scenes.snapshots().any(|s| requires_cycles(&s.settings));
-        let version = if cycles { CYCLES_MAGIC } else if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
+        let uses_iron = |s: &Settings| {
+            s.iron.iter().any(|&v| v) || s.hat_tail != [127; 2] || s.drive_model != 0
+        };
+        let iron = uses_iron(&self.metadata.settings)
+            || self.metadata.scenes.snapshots().any(|s| uses_iron(&s.settings));
+        let version = if iron { IRON_MAGIC } else if cycles { CYCLES_MAGIC } else if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
         let mut out = version.to_vec();
         let metadata = toml::to_string(&self.metadata).map_err(|e| e.to_string())?;
         if metadata.len() > MAX_METADATA_BYTES {
@@ -177,12 +185,12 @@ impl Project {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC]
+        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC]
             .iter().any(|magic| bytes.starts_with(&magic[..]))
         {
-            return Err("Not a supported Studio project (expected ORB338S2 through ORB338S9)".into());
+            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SA)".into());
         }
-        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC);
+        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC) && !bytes.starts_with(IRON_MAGIC);
         let mut bytes = &bytes[8..];
         let mut metadata: Metadata = toml::from_str(
             std::str::from_utf8(take(&mut bytes, MAX_METADATA_BYTES)?).map_err(|e| e.to_string())?,

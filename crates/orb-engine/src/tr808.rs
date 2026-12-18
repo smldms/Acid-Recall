@@ -21,6 +21,7 @@ use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
 use crate::seq::TrackMut;
+use crate::studio::iron;
 use crate::tables::data::{
     TR808_DECAY, TR808_SD_NOISE_SAMPLE, TR808_SD_NOISE_SEQ, TR808_SD_SAMPLE, TR808_TONE,
 };
@@ -131,6 +132,10 @@ pub struct Tr808 {
     /// Pattern-mode origin after a Studio pattern change. Seeks restore absolute phase.
     extended_origin: i32,
     independent_hats: bool,
+    /// Studio-only settings, outside the vintage controller bytes. Latched per hit.
+    iron: bool,
+    iron_bank: iron::Bank,
+    ch_multiplier: f32,
     /// Optional sidechain event bookkeeping; independent of the original DSP state.
     kicks: u64,
     kick_audio: Block,
@@ -194,6 +199,9 @@ impl Tr808 {
             drum_bank: None,
             extended_origin: 0,
             independent_hats: false,
+            iron: false,
+            iron_bank: iron::Bank::new(0),
+            ch_multiplier: 1.0,
             kicks: 0,
             kick_audio: [0.0; 64],
             triggers: [0; 12],
@@ -281,7 +289,11 @@ impl Tr808 {
                     _ => (SIMPLE_CB, lv[CB_LEVEL], slot::CB),
                 };
                 let g = st(self.level(level, LEVEL_SCALE));
-                let s = self.sample(sample);
+                let s = if self.iron && matches!(sample, slot::MA | slot::CB) {
+                    self.iron_bank.voice(i)
+                } else {
+                    self.sample(sample)
+                };
                 self.simple[voice].trigger(s, g, NO_DECAY, 0);
             }
             OH => {
@@ -294,7 +306,7 @@ impl Tr808 {
                 // 0x10027E90: (2*level)/3, then every SIMPLE voice's hold is cleared (the choke)
                 let g = st(self.level(((2 * lv[CH_LEVEL] as i32) / 3) as u8, LEVEL_SCALE));
                 let s = self.sample(slot::CH);
-                self.simple[SIMPLE_CH].trigger(s, g, NO_DECAY, 0);
+                self.simple[SIMPLE_CH].trigger(s, g, self.ch_multiplier, 0);
                 for (i, v) in self.simple.iter_mut().enumerate() {
                     if !self.independent_hats || i != SIMPLE_OH {
                         v.set_hold(0);
@@ -331,7 +343,11 @@ impl Tr808 {
         let m = TR808_DECAY[(decay >> 3) as usize];
         let x = self.level(level, LEVEL_SCALE);
         let g = if bd { st((ONE - c as f64) * x) } else { st(x) };
-        let s = self.sample(sample);
+        let s = if self.iron && !bd {
+            self.iron_bank.voice(CY)
+        } else {
+            self.sample(sample)
+        };
         self.filter[voice].trigger(s, g, m, 0, c);
     }
 
@@ -366,8 +382,15 @@ impl Tr808 {
         let g = st((((l * K as f64) * l) * K as f64) * self.accent as f64);
         // `mov dl, byte ptr word_1014CBD8[eax*2]; mov dh, ...+1`: the u16 entry
         let step = self.tom_step[tune as usize & 127] as u32;
-        let s = self.sample(sample);
-        self.pitched[i - LT].trigger(s, g, NO_DECAY, 0, step);
+        // The CON/TOM switches become FULL/TIGHT on the Studio kit. Both
+        // articulations track the original per-voice tuning and accent.
+        let (s, decay) = if self.iron {
+            let tight = 0.996; // ~78 ms to −60 dB at 44.1 kHz
+            (self.iron_bank.voice(i), if select == 0 { NO_DECAY } else { tight })
+        } else {
+            (self.sample(sample), NO_DECAY)
+        };
+        self.pitched[i - LT].trigger(s, g, decay, 0, step);
     }
 
     /// The live parameters from the pattern-mode copy.
@@ -577,6 +600,13 @@ impl ChannelDevice for Tr808 {
     }
     fn drum_trigger_count(&self, voice: usize) -> u64 {
         self.triggers.get(voice).copied().unwrap_or(0)
+    }
+    fn set_studio_kit(&mut self, iron: bool, decay: u8) {
+        self.iron = iron;
+        // A SIMPLE envelope advances per pair of samples. The squared taper
+        // runs from an 18 ms tick to an unmodified closed hat at 127.
+        let cut = f32::from(127 - decay.min(127)) / 127.0;
+        self.ch_multiplier = 1.0 - 0.017 * cut * cut;
     }
     fn set_independent_hats(&mut self, independent: bool) {
         self.independent_hats = independent;

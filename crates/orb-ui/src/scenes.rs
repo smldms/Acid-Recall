@@ -715,6 +715,33 @@ mod tests {
     }
 
     #[test]
+    fn iron_scene_only_changes_targeted_voices_and_requires_a_new_reader() {
+        use crate::studio::project::Project;
+        let live = scene();
+        let mut other = live.clone();
+        other.settings.iron = [true; 2];
+        other.settings.hat_tail = [3, 55];
+        other.settings.drive_model = 2;
+        let mut bank = Bank::default();
+        bank.targets[4] = false;
+        bank.protected.insert("studio.ride909".into(), RECALL);
+        let result = bank.mask(&live, &other, Mode::Full, RECALL);
+        assert_eq!(result.settings.iron, [false, true]);
+        assert_eq!(result.settings.hat_tail, [127; 2]);
+        assert_eq!(result.settings.drive_model, 2);
+        let mut project =
+            Project::decode(include_bytes!("../../../assets/demos/Foundry-Live-137.recall")).unwrap();
+        assert_eq!(project.metadata.settings.iron, [false; 2]);
+        assert_eq!(project.metadata.settings.hat_tail, [127; 2]);
+        assert_eq!(project.metadata.settings.drive_model, 0);
+        bank.write(0, Box::new(other));
+        project.metadata.scenes = bank;
+        let portable = project.encode().unwrap();
+        assert!(portable.starts_with(b"ORB338SA"));
+        assert_eq!(Project::decode(&portable).unwrap().metadata.scenes, project.metadata.scenes);
+    }
+
+    #[test]
     fn eight_memories_keep_seed_resources_macro_and_notes_on_disk() {
         let mut bank = Bank::default();
         for n in 0..8 {

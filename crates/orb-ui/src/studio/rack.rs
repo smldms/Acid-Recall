@@ -1066,6 +1066,9 @@ impl App {
                         {
                             self.panel.press(&id, 0.0);
                         }
+                        if section == "dist" {
+                            self.drive_picker(ui, true);
+                        }
                         if ui.small_button("EDIT").clicked() {
                             self.studio.fx = Some(section.into());
                         }
@@ -1076,6 +1079,7 @@ impl App {
                     ui.horizontal(|ui| {
                         for &(name, label) in parameters {
                             let id = format!("{section}.{name}");
+                            let label = if id == "dist.shape" { self.drive_shape_label() } else { label };
                             if self.panel.value(&id).is_none() {
                                 continue;
                             }

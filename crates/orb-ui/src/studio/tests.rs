@@ -622,3 +622,63 @@ fn foundry_live_137_has_eight_playable_scenes_with_accented_909_and_sustained_pa
         }
     }
 }
+
+#[test]
+fn foundry_iron_reopens_with_independent_drum_patterns_and_recalls_the_pedals() {
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demos/Foundry-IRON-137.recall");
+    app.open_now(&path);
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    check_comp(&mut app, &mut audio, 1, true);
+    assert_eq!(app.panel.transport.tempo, 137_000);
+    assert_eq!(app.studio.settings.iron, [true; 2]);
+    assert!(app.studio.waves[..4].iter().all(Option::is_some));
+    let scenes: Vec<_> = app.scenes.bank.snapshots().cloned().collect();
+    assert_eq!(scenes.len(), 8);
+
+    // Check the standalone drum buttons before Recall can write any pattern back.
+    let patterns = app.link.as_ref().unwrap().patterns();
+    let mut heard = [[false; 12]; 2];
+    let mut pedals = [false; 3];
+    for (i, scene) in scenes.iter().enumerate() {
+        assert_eq!(scene.selected, [i as u8; 4]);
+        assert_eq!(scene.live_patterns, [i as u8; 3]);
+        assert_eq!(scene.settings.iron, [true; 2]);
+        assert_eq!(scene.settings.rumble.values[0], 0.23);
+        assert_eq!(scene.controls["tr808.slot7_switch"], 0);
+        assert!(scene.controls["tr909.ac_level"] > 0);
+        assert_eq!(scene.patterns[3][1], 16);
+        for row in [2, 3] {
+            let drum = &scene.patterns[row];
+            assert_eq!(&patterns[row][i * 194..][..194], &drum[..194]);
+            let audible = scene.controls[&format!("mixer{}.mute", row + 1)] != 0;
+            for (step, hits) in drum[2..].chunks_exact(12).take(usize::from(drum[1])).enumerate() {
+                if row == 3 && step % 4 == 0 {
+                    assert_eq!(&hits[..2], &[2, 2]);
+                }
+                for (used, &hit) in heard[row - 2].iter_mut().zip(hits) {
+                    *used |= audible && hit != 0;
+                }
+            }
+        }
+        if scene.controls["mixer1.dist"] != 0 {
+            pedals[usize::from(scene.settings.drive_model)] = true;
+        }
+    }
+    for (machine, column, name) in orb_engine::studio::iron::VOICES {
+        assert!(heard[machine][column], "Missing IRON voice {name}");
+    }
+    assert_eq!(pedals, [false, true, true]);
+
+    for i in [3, 5, 6, 0] {
+        app.scene_midi(&format!("scene.{}", i + 1), 1.0);
+        app.scene_midi("scene.recall", 1.0);
+        app.flush_studio_settings();
+        check_comp(&mut app, &mut audio, 1, true);
+        let settings = &audio.current_mut().frame.studio.as_ref().unwrap().settings;
+        assert_eq!(settings.drive_model, scenes[i].settings.drive_model);
+        assert_eq!(settings.hat_tail, scenes[i].settings.hat_tail);
+    }
+}

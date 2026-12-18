@@ -19,8 +19,8 @@ pub(super) fn group(id: &str) -> usize {
         "tr909" | "mixer4" | "pattern4" => 5,
         s if s.starts_with("sampler") => 6,
         _ => match id {
-            "studio.trim808" => 4,
-            "studio.trim909" => 5,
+            "studio.trim808" | "studio.iron808" | "studio.ch808" => 4,
+            "studio.trim909" | "studio.iron909" | "studio.ride909" => 5,
             "studio.send1" | "studio.filter1" => 0,
             "studio.send2" | "studio.filter2" => 2,
             "studio.send3" | "studio.filter3" => 4,
@@ -154,6 +154,12 @@ impl Bank {
             {
                 dest.drum_gain_db[i] = next.drum_gain_db[i];
             }
+            if audio && include(["studio.iron808", "studio.iron909"][i]) {
+                dest.iron[i] = next.iron[i];
+            }
+            if audio && include(["studio.ch808", "studio.ride909"][i]) {
+                dest.hat_tail[i] = next.hat_tail[i];
+            }
         }
         if allowed(6) {
             for i in 0..8 {
@@ -200,7 +206,7 @@ impl Bank {
                     if include($id) { dest.$($field).+ = next.$($field).+; }
                 )*};
             }
-            copy!("studio.enabled":enabled,"studio.return":return_gain,"studio.predelay":predelay_ms,
+            copy!("studio.drive":drive_model,"studio.enabled":enabled,"studio.return":return_gain,"studio.predelay":predelay_ms,
                 "studio.low_cut":low_cut,"studio.high_cut":high_cut,"studio.width":width,
                 "studio.rumble.enabled":rumble.enabled,"studio.rumble.source":rumble.source,
                 "studio.rumble.sync":rumble.sync,"studio.rumble.cadence":rumble.cadence,
@@ -404,6 +410,7 @@ pub(super) fn morph(a: &Snapshot, b: &Snapshot, amount: u16) -> Snapshot {
         mix(a.sidechain.release_ms as f64, b.sidechain.release_ms as f64).round() as u16;
     let (a, b, o) = (&a.settings, &b.settings, &mut out.settings);
     for i in 0..2 {
+        o.hat_tail[i] = mix(f64::from(a.hat_tail[i]), f64::from(b.hat_tail[i])).round() as u8;
         o.drum_gain_db[i] = mix(a.drum_gain_db[i], b.drum_gain_db[i]);
         let (x, y, z) = (&a.synth_slots[i], &b.synth_slots[i], &mut o.synth_slots[i]);
         for field in FIELDS {

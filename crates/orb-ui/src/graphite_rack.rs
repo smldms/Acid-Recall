@@ -7,6 +7,8 @@ use crate::layout;
 use crate::midi::MidiMenu;
 
 mod acid_synth;
+mod drum_brush;
+mod iron;
 mod stage;
 pub(crate) use stage::Stage;
 mod chord_lab;
@@ -220,6 +222,19 @@ fn accent_button(
         egui::Id::unique(("graphite-button", id)),
         Sense::click(),
     );
+    paint_button(ui, rack, &response, text, selected, accent);
+    response
+}
+
+fn paint_button(
+    ui: &Ui,
+    rack: Rack,
+    response: &egui::Response,
+    text: &str,
+    selected: bool,
+    accent: Color32,
+) {
+    let rect = response.rect;
     let fill = if selected {
         accent
     } else if response.hovered() {
@@ -260,7 +275,6 @@ fn accent_button(
         font,
         if selected { Color32::BLACK } else { INK },
     );
-    response
 }
 
 fn fitted_button_font(ui: &Ui, rect: Rect, text: &str, preferred: f32, scale: f32) -> FontId {
@@ -584,7 +598,7 @@ impl App {
             }
         } else {
             rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], colors.0);
-            rack.text(ui, 206.0, y + 19.0, 8.0, "RHYTHM COMPOSER", DIM);
+            self.drum_kit_switch(ui, rack, row, rack.rect(135.0, y + 8.0, 71.0, 20.0));
         }
         self.rack_mixer(ui, rack, row, y);
         if row < 2 && self.studio.settings.synth_slots[row].editing_synth() {
@@ -1132,8 +1146,8 @@ impl App {
     }
 
     fn rack_tr(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32) {
-        let names = DRUM_NAMES[row - 2];
-        for (i, name) in names.into_iter().enumerate() {
+        for i in 0..12 {
+            let (name, native) = self.drum_labels(row, i);
             let section = if row == 2 { "tr808" } else { "tr909" };
             let voices = if row == 2 { &VOICES_808 } else { &VOICES_909 };
             let x = 224.0 + i as f32 * 50.0;
@@ -1152,6 +1166,15 @@ impl App {
                     label,
                     rack.rect(x + 12.0, y + 35.0 + parameter as f32 * 40.0, 22.0, 40.0),
                 );
+            }
+            if i == 11 {
+                let tail_y = y + 35.0 + voices[i].len() as f32 * 40.0;
+                self.tail_knob(ui, rack, row, rack.rect(x + 12.0, tail_y, 22.0, 40.0), "DECAY");
+            }
+            if name != native {
+                // Keep the 909 CC label clear of the right-hand RND button.
+                let dx = if i == 10 { 0.0 } else { 14.0 };
+                rack.text(ui, x + dx, y + 17.0, 9.0, native, self.machine_colors(row).0);
             }
             if i == 1 {
                 let r = &mut self.studio.settings.rumble;
@@ -1177,6 +1200,9 @@ impl App {
                 let id = format!("tr808.slot{i}_switch");
                 let original = self.panel.switch_position(&id) != 0;
                 let label = match (i, original) {
+                    (3..=5, true) if self.iron_active(row) => "TIGHT",
+                    (3..=5, false) if self.iron_active(row) => "FULL",
+                    (7, false) if self.iron_active(row) => "LINK",
                     (3..=5, true) => "TOM",
                     (3..=5, false) => "CON",
                     (6, true) => "RIM",
@@ -1193,6 +1219,9 @@ impl App {
                     original,
                 )
                 .on_hover_text(match label {
+                    "FULL" => "Full IRON tail. Click for a tighter hit.",
+                    "TIGHT" => "Short IRON hit. Click for the full tail.",
+                    "LINK" => "Metal chain in the maraca slot. Click for the original clap.",
                     "CON" => "Conga",
                     "CLA" => "Clave",
                     "MAR" => "Maraca",
@@ -1258,28 +1287,33 @@ impl App {
         step_rect: impl Fn(usize) -> Rect,
     ) {
         let length = self.drum_length(row);
-        for step in 0..16 {
+        let (instrument, head) = if row == 2 {
+            (self.panel.inst808, self.panel.playing_step808)
+        } else {
+            (self.panel.inst909, self.panel.playing_step909)
+        };
+        let buttons = std::array::from_fn(|step| {
+            ui.interact(
+                step_rect(step),
+                egui::Id::unique(("graphite-button", (row, "drum-step", step))),
+                Sense::click_and_drag(),
+            )
+        });
+        self.drum_brush(ui, row, instrument, page, length, &buttons);
+        for (step, response) in buttons.into_iter().enumerate() {
             let global_step = page * 16 + step;
-            let instrument = if row == 2 {
-                self.panel.inst808
-            } else {
-                self.panel.inst909
-            };
             let value = self.drum_step(row, instrument, global_step);
-            let rect = step_rect(step);
-            let response = button(
-                ui,
-                rack,
-                rect,
-                (row, "drum-step", step),
-                &(global_step + 1).to_string(),
-                value > 0,
-            );
-            let head = if row == 2 {
-                self.panel.playing_step808
-            } else {
-                self.panel.playing_step909
-            };
+            let rect = response.rect;
+            let soft = row == 3 && instrument != 0 && matches!(value, 1 | 3);
+            let tint = if soft { Color32::from_rgb(146, 166, 115) } else { ACID };
+            paint_button(ui, rack, &response, &(global_step + 1).to_string(), value > 0, tint);
+            if row == 3 && value >= 3 {
+                ui.painter().circle_filled(
+                    rect.right_top() + egui::vec2(-4.0, 4.0),
+                    1.8,
+                    Color32::BLACK,
+                );
+            }
             if head == Some(global_step) {
                 ui.painter().rect_stroke(
                     rect.expand(2.0 * rack.scale),
@@ -1292,22 +1326,8 @@ impl App {
                 ui.painter()
                     .rect_filled(rect, 3.0 * rack.scale, Color32::from_black_alpha(155));
             }
-            if response.clicked() {
-                self.panel.focus = row;
-                if row == 2 {
-                    self.drum_set_step(row, instrument, global_step, u8::from(value == 0));
-                } else {
-                    let next = crate::behavior::tr909_step_value(
-                        value,
-                        instrument == 0,
-                        self.panel.toggle_on("tr909.flam_button"),
-                        crate::behavior::Mods {
-                            ctrl: ui.input(|i| i.modifiers.ctrl),
-                            alt: ui.input(|i| i.modifiers.alt),
-                        },
-                    );
-                    self.drum_set_step(row, instrument, global_step, next);
-                }
+            if global_step < length && response.hovered() {
+                response.on_hover_text(drum_brush::hint(row, instrument, value));
             }
         }
     }
@@ -1844,7 +1864,7 @@ mod tests {
                 &mut app,
                 rack.rect(224.0, y + 226.0, 34.0, 19.0).center(),
             );
-            assert_eq!(app.drum_step(row, instrument, 48), 1);
+            assert_eq!(app.drum_step(row, instrument, 48), if row == 2 { 1 } else { 2 });
             assert_eq!(app.drum_step(row, instrument, 0), first_page);
         }
     }

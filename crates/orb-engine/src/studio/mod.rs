@@ -11,6 +11,8 @@ mod drive;
 pub use bus::SamplerBusSettings;
 pub mod convolution;
 pub mod drums;
+pub mod iron;
+fn native_tail() -> [u8; 2] { [127; 2] }
 mod fft;
 pub mod limiter;
 pub mod meter;
@@ -62,6 +64,15 @@ pub struct Settings {
     /// Per-machine calibration. Missing fields in older projects preserve the legacy mix.
     #[serde(default)]
     pub drum_gain_db: [f64; 2],
+    /// Replacement percussion on 808 and 909, independent of the selected pattern.
+    #[serde(default)]
+    pub iron: [bool; 2],
+    /// Closed 808 hat and 909 ride. The old fixed envelope is the long end.
+    #[serde(default = "native_tail")]
+    pub hat_tail: [u8; 2],
+    /// 0 = original Studio saturation, 1 = Plus, 2 = Rat.
+    #[serde(default)]
+    pub drive_model: u8,
     #[serde(default)]
     pub sampler_bus: SamplerBusSettings,
     pub sends: [f64; 4],
@@ -82,6 +93,9 @@ impl Default for Settings {
             synth_slots: Default::default(),
             drum_patterns: std::array::from_fn(|_| std::sync::Arc::default()),
             drum_gain_db: [0.0; 2],
+            iron: [false; 2],
+            hat_tail: native_tail(),
+            drive_model: 0,
             sampler_bus: SamplerBusSettings::default(),
             lanes: std::array::from_fn(|_| Lane::default()),
             sends: [0.0; 4],
@@ -102,6 +116,8 @@ impl Settings {
             slot.prepare_phrase();
         }
         self.rumble.sanitize();
+        self.drive_model = self.drive_model.min(2);
+        self.hat_tail = self.hat_tail.map(|d| d.min(127));
         self.filters=self.filters.map(|x|x.min(1000));
         self.sampler_bus.sanitize();
         fn finite(v: f64, lo: f64, hi: f64) -> f64 {

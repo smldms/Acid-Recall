@@ -264,6 +264,8 @@ pub trait ChannelDevice: SongDevice {
     /// Previous transport tick for modern Studio pattern switches only.
     fn set_studio_tick(&mut self, _previous: Option<i32>) {}
     /// Optional Studio tail bank. Keep another owner alive while replacing this on the callback.
+    /// Separate Studio timbres from the song's original parameter block.
+    fn set_studio_kit(&mut self, _iron: bool, _decay: u8) {}
     fn set_drum_bank(&mut self, _bank: Option<Arc<crate::studio::drums::Bank>>) {}
     fn set_independent_hats(&mut self, _independent: bool) {}
     /// Optional extension: a separate closed-hat level, None for the legacy shared control.
@@ -1003,6 +1005,14 @@ impl Frame {
         let previous = (self.studio.is_some() && !self.vintage).then_some(self.seq.last_tick);
         for channel in &mut self.devices.channels {
             channel.set_studio_tick(previous);
+        }
+        // The first trigger at a quantized scene boundary must use the new kit.
+        let sound = self.studio.as_ref().filter(|_| !self.vintage);
+        for (i, channel) in self.devices.channels[2..].iter_mut().enumerate() {
+            channel.set_studio_kit(
+                sound.is_some_and(|s| s.settings.iron[i]),
+                sound.map_or(127, |s| s.settings.hat_tail[i]),
+            );
         }
         if self.seq.tick(&mut self.devices) {
             // 0x1001F3B3: the tempo (globals +4) the step loop passes, into its local there

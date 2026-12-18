@@ -461,3 +461,69 @@ fn kick_send_isolated_from_snare_and_tracks_voice_level() {
         assert_ne!(*stem, bus);
     }
 }
+
+#[test]
+fn iron_808_selects_only_six_native_sources_and_preserves_the_clap() {
+    let mut d = device(DEFAULT_PARAMS, &[row(&[BD, LT, MT, HT, RS, CP, CB, CY, OH, CH])]);
+    d.set_studio_kit(true, 127);
+    d.step(0, 0, 137_000);
+    let bank = d.iron_bank.clone();
+    let voice = |col| bank.voice(col).unwrap();
+    for col in [LT, MT, HT] {
+        let v = &d.pitched[col - LT];
+        assert!(Arc::ptr_eq(v.v.sample.as_ref().unwrap(), &voice(col)));
+        assert_eq!(v.v.m, 1.0);
+        let full = v.step;
+        let base = LT_LEVEL + 3 * (col - LT);
+        d.live[base + 2] = 1;
+        d.live[base + 1] = 96;
+        d.trigger(col);
+        let v = &d.pitched[col - LT];
+        assert!(Arc::ptr_eq(v.v.sample.as_ref().unwrap(), &voice(col)));
+        assert!(v.v.m < 1.0 && v.step > full);
+    }
+    for (col, sound) in [
+        (CP, &d.simple[SIMPLE_CP].v.sample),
+        (CB, &d.simple[SIMPLE_CB].v.sample),
+        (CY, &d.filter[FILTER_CY].v.sample),
+    ] {
+        assert!(Arc::ptr_eq(sound.as_ref().unwrap(), &voice(col)));
+    }
+    assert_eq!(slot_of(&d.filter[FILTER_BD_A].v.sample), slot::BD as i16);
+    assert_eq!(slot_of(&d.simple[SIMPLE_RS].v.sample), slot::CL as i16);
+    assert_eq!(slot_of(&d.simple[SIMPLE_CH].v.sample), slot::CH as i16);
+    assert_eq!(slot_of(&d.simple[SIMPLE_OH].v.sample), slot::OH as i16);
+    d.live[CP_SELECT] = 1;
+    d.trigger(CP);
+    assert_eq!(slot_of(&d.simple[SIMPLE_CP].v.sample), slot::CP as i16);
+    d.set_studio_kit(false, 127);
+    d.trigger(LT);
+    assert_eq!(slot_of(&d.pitched[0].v.sample), slot::LT as i16);
+    d.live[CP_SELECT] = 0;
+    d.trigger(CP);
+    assert_eq!(slot_of(&d.simple[SIMPLE_CP].v.sample), slot::MA as i16);
+}
+
+#[test]
+fn studio_808_closed_hat_decay_is_latched_and_independent() {
+    let mut d = device(DEFAULT_PARAMS, &[]);
+    d.set_independent_hats(true);
+    d.accent = 1.0;
+    d.trigger(OH);
+    let open = d.simple[SIMPLE_OH].v.clone();
+    let mut last = 0.0;
+    for decay in [0, 64, 127] {
+        d.set_studio_kit(false, decay);
+        d.trigger(CH);
+        let mut bus = [0.0; BLOCK];
+        d.simple[SIMPLE_CH].process(&mut bus);
+        assert!(bus[0] > 0.0 && bus[63] > last);
+        last = bus[63];
+        assert_eq!(d.simple[SIMPLE_OH].v.hold, open.hold);
+        assert_eq!(d.simple[SIMPLE_OH].v.m, open.m);
+    }
+    d.set_studio_kit(true, 0);
+    assert_eq!(d.simple[SIMPLE_CH].v.m, 1.0, "playing hit keeps its tail");
+    d.trigger(CH);
+    assert!(d.simple[SIMPLE_CH].v.m < 1.0);
+}

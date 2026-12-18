@@ -742,6 +742,50 @@ impl App {
         }
     }
 
+    pub(super) fn drive_picker(&mut self, ui: &mut Ui, compact: bool) {
+        const NAMES: [&str; 3] = ["SOFT", "PLUS", "RAT"];
+        const HELP: [&str; 3] = [
+            "Original Studio saturation. Shape changes the clipping curve.",
+            "Distortion+ inspired germanium clipping. Turn Tone up for a brighter edge.",
+            "RAT inspired silicon clipping. Turn Filter up to cut treble.",
+        ];
+        if self.panel.vintage {
+            ui.small("Vintage").on_hover_text("Leave Vintage sound mode to use Studio pedals.");
+            return;
+        }
+        let model = &mut self.studio.settings.drive_model;
+        let old = *model;
+        let i = usize::from(old.min(2));
+        if compact {
+            if ui.small_button(NAMES[i]).midi_menu(ui, "studio.drive")
+                .on_hover_text(format!("{} Click to cycle Soft, Plus and Rat.", HELP[i])).clicked()
+            {
+                *model = (old + 1) % 3;
+            }
+        } else {
+            ui.horizontal(|ui| {
+                for (n, name) in NAMES.iter().enumerate() {
+                    ui.selectable_value(model, n as u8, *name)
+                        .midi_menu(ui, "studio.drive").on_hover_text(HELP[n]);
+                }
+            });
+            ui.small(HELP[usize::from(*model)]);
+            ui.separator();
+        }
+        if *model != old {
+            self.studio.changed();
+            self.doc.modified = true;
+        }
+    }
+
+    pub(super) fn drive_shape_label(&self) -> &'static str {
+        match (self.panel.vintage, self.studio.settings.drive_model) {
+            (false, 1) => "TONE",
+            (false, 2) => "FILTER",
+            _ => "SHAPE",
+        }
+    }
+
     fn legacy_fx_editor(&mut self, ctx: &Context) {
         let Some(section) = self.studio.fx.clone() else {
             return;
@@ -751,6 +795,9 @@ impl App {
             .open(&mut open)
             .default_width(430.0)
             .show(ctx, |ui| {
+                if section == "dist" {
+                    self.drive_picker(ui, false);
+                }
                 if section == "delay" {
                     super::rack::delay_timing(ui, &mut self.panel);
                 }
@@ -759,7 +806,11 @@ impl App {
                         && !(section == "delay"
                             && (c.id.starts_with("delay.steps") || c.id == "delay.triplet"))
                 }) {
-                    let label = control.name().replace('_', " ");
+                    let label = if control.id == "dist.shape" {
+                        self.drive_shape_label().to_owned()
+                    } else {
+                        control.name().replace('_', " ")
+                    };
                     match control.kind.as_str() {
                         "knob" => {
                             let mut value = self.panel.knob(&control.id);

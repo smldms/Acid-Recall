@@ -14,8 +14,8 @@ pub const PRESETS: [(&str, [f32; 6]); 8] = [
 /// Index 0 on the cadence selector is the original diffuse return.
 /// The four rhythm settings can also be used with any of the legacy patches.
 pub const GROOVES: [(&str, [f32; 6]); 4] = [
-    ("Gallop", [0.78, 0.68, 0.26, 0.52, 0.90, 0.16]),
-    ("Triplet", [0.74, 0.67, 0.29, 0.45, 0.82, 0.22]),
+    ("Gallop", [0.23, 0.68, 0.26, 0.52, 0.90, 0.16]),
+    ("Triplet", [0.23, 0.67, 0.29, 0.45, 0.82, 0.22]),
     ("Offbeat", [0.71, 0.40, 0.18, 0.39, 0.86, 0.10]),
     ("Forge", [0.72, 0.88, 0.51, 0.86, 0.92, 0.30]),
 ];
@@ -167,7 +167,7 @@ impl Roll {
             (self.pulse * release).max(((level - 1.65 * self.follower) * 40.0).clamp(0.0, 1.0));
         self.duck += 0.06 * ((1.55 * self.pulse).min(1.0) - self.duck);
         // Shape the body before delaying it. Remove DC and take the click
-        // out before soft saturation. Stereo width only applies to the room.
+        // out before soft saturation. The rhythmic body stays centered.
         self.hp += 0.00356 * (dry * self.pulse - self.hp);
         self.lp += (0.013 + 0.043 * tone * tone) * (dry * self.pulse - self.hp - self.lp);
         for state in [
@@ -203,6 +203,63 @@ impl Roll {
     }
 }
 
+/// Stereo texture is a parallel branch. The delay decorrelates the harmonics
+/// of each groove tap from its mono attack. Nothing feeds back to the kick.
+struct Reflections {
+    delay: Box<[f32]>,
+    cursor: usize,
+    tone: f32,
+    high_pass: [[f32; 2]; 2],
+}
+
+impl Default for Reflections {
+    fn default() -> Self {
+        Self {
+            delay: vec![0.0; 331].into_boxed_slice(), // 7.5 ms at 44.1 kHz
+            cursor: 0,
+            tone: 0.0,
+            high_pass: [[0.0; 2]; 2],
+        }
+    }
+}
+
+impl Reflections {
+    fn sample(&mut self, taps: [f32; 4], pulse: f32, tone: f32) -> f32 {
+        // The rhythmic component carries most of the energy in Gallop and
+        // Triplet. Shape it upstream of the crossover to leave the sub mono.
+        let room = taps[0] - taps[1] + taps[2] - taps[3];
+        let push = 3.0 * room + 5.0 * pulse;
+        let grain = push / (1.0 + push.abs());
+        self.tone += (0.09 + 0.2 * tone) * (grain - self.tone);
+        if self.tone.abs() < 1e-16 {
+            self.tone = 0.0;
+        }
+        let mut x = self.delay[self.cursor];
+        self.delay[self.cursor] = self.tone;
+        self.cursor += 1;
+        if self.cursor == self.delay.len() {
+            self.cursor = 0;
+        }
+
+        // Two Butterworth high-pass sections at 180 Hz (TPT state variable).
+        // G = tan(pi * 180 / 44100). Roll off the side at 24 dB/octave.
+        const G: f32 = 0.012_823_53;
+        const Q_INV: f32 = std::f32::consts::SQRT_2;
+        const A: f32 = 1.0 / (1.0 + G * (G + Q_INV));
+        for [bp, lp] in &mut self.high_pass {
+            x = A * (x - (Q_INV + G) * *bp - *lp);
+            let band = G * x + *bp;
+            *bp += 2.0 * G * x;
+            *lp += 2.0 * G * band;
+            if bp.abs() + lp.abs() < 1e-16 {
+                *bp = 0.0;
+                *lp = 0.0;
+            }
+        }
+        x
+    }
+}
+
 pub(super) struct Return {
     roll: Roll,
     // Buffers have disjoint fixed lengths. Feedback is an orthogonal reflection
@@ -216,7 +273,7 @@ pub(super) struct Return {
     send: [f32; 10],
     hp: f32,
     lp: f32,
-    side_low: [f32; 2],
+    reflections: Reflections,
     controls: [f32; 6],
     envelope: f32,
     release: f32,
@@ -236,7 +293,7 @@ impl Default for Return {
             send: [0.0; 10],
             hp: 0.0,
             lp: 0.0,
-            side_low: [0.0; 2],
+            reflections: Reflections::default(),
             controls: [0.0; 6],
             envelope: 0.0,
             release: 0.0,
@@ -337,26 +394,23 @@ impl Return {
             }
             let push = self.lp * (1.0 + 14.0 * dirt);
             let mid = push / ((1.0 + push.abs()) * (1.0 + 1.5 * dirt));
-            let mut side = (taps[0] - taps[1] + taps[2] - taps[3]) * 0.35;
-            for low in &mut self.side_low {
-                *low += 0.01695 * (side - *low);
-                if low.abs() < 1e-16 {
-                    *low = 0.0;
-                }
-                side -= *low;
-            }
-            let side = width * side / (1.0 + 2.0 * side.abs());
             let pulse = self.roll.sample(dry, cadence, roll_release, tone, dirt);
+            let reflections = self.reflections.sample(taps, pulse, tone);
+            let side = 0.60 * reflections * width * (1.5 - 0.5 * width);
             let amount = self.roll.amount;
             let mid = mid * (1.0 - 0.42 * amount) + pulse;
             let duck = self.envelope + amount * (self.roll.duck - self.envelope);
             let wet = depth * (1.0 - pump * duck) * 0.75;
             if wet > 0.0 {
-                for (out, add) in [(&mut left[j], mid + side), (&mut right[j], mid - side)] {
-                    // Leave the direct signal untouched, only spend the available headroom.
-                    let headroom = (1.0 - out.abs()).max(0.0);
-                    *out += (add * wet).clamp(-headroom, headroom);
-                }
+                // Spend headroom on the mono return first. A shared stereo
+                // budget keeps the L+R sum independent of Width, even on peaks.
+                let headroom_l = (1.0 - left[j].abs()).max(0.0);
+                let headroom_r = (1.0 - right[j].abs()).max(0.0);
+                let mid = mid * wet;
+                let reserve = (headroom_l.min(headroom_r) - mid.abs()).max(0.0);
+                let side = (side * wet).clamp(-reserve, reserve);
+                left[j] += mid.clamp(-headroom_l, headroom_l) + side;
+                right[j] += mid.clamp(-headroom_r, headroom_r) - side;
             }
         }
     }
@@ -392,6 +446,18 @@ mod tests {
         let mut r: Rumble = serde_json::from_value(old).unwrap();
         assert_eq!((r.cadence, r.sync, r.values), (0, false, PRESETS[1].1));
         assert_eq!(Rumble::default().cadence, 1);
+        assert_eq!(Rumble::default().values[0], 0.23);
+        assert_eq!(GROOVES[0].1[0], 0.23);
+        assert_eq!(GROOVES[1].1[0], 0.23);
+        for (cadence, depth) in [(1, 0.78), (2, 0.74)] {
+            let mut custom = Rumble::default();
+            custom.apply_groove(cadence);
+            custom.values[0] = depth;
+            let stored = serde_json::to_string(&custom).unwrap();
+            let mut restored: Rumble = serde_json::from_str(&stored).unwrap();
+            restored.sanitize();
+            assert_eq!(restored, custom);
+        }
         for (i, (_, values)) in GROOVES.into_iter().enumerate() {
             r.apply_groove(i as u8 + 1);
             assert_eq!(r.values, values);
@@ -464,19 +530,98 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
-        let bunker = wet(Rumble {
+        // Compare groove articulation at equal depth. Gallop and Bunker
+        // deliberately open at different levels.
+        let mut bunker = Rumble {
             enabled: true,
             sync: false,
             cadence: 0,
             values: PRESETS[1].1,
             ..Default::default()
-        });
+        };
+        bunker.values[0] = Rumble::default().values[0];
+        let bunker = wet(bunker);
         assert!(rms(&gallop[BEAT / 4..]) > 1.5 * rms(&bunker[BEAT / 4..]));
         let attack = rms(&gallop[..BEAT / 12]);
         for i in [1, 2, 3] {
             let start = BEAT * i / 4;
             assert!(rms(&gallop[start..start + BEAT / 12]) > 5.0 * attack);
         }
+    }
+
+    #[test]
+    fn width_broadens_both_grooves_at_factory_depth_without_changing_the_mono_sum() {
+        let beat = (44_100.0_f32 * 60.0 / 137.0).round() as usize;
+        for cadence in [1, 2] {
+            let mut r = Rumble {
+                enabled: true,
+                ..Default::default()
+            };
+            r.apply_groove(cadence);
+            let mut returns = [Return::default(), Return::default(), Return::default()];
+            let mut mid_energy = 0.0;
+            let mut side_energy = [0.0; 3];
+            for offset in (0..2 * beat).step_by(64) {
+                let kick: Block = std::array::from_fn(|i| {
+                    let t = ((offset + i) % beat) as f32 / 44_100.0;
+                    let phase =
+                        std::f32::consts::TAU * (54.0 * t + 2.7 * (1.0 - (-74.0 * t).exp()));
+                    0.43 * (1.8 * phase.sin()).tanh() * (-9.0 * t).exp()
+                });
+                let mut mono = [0.0; 64];
+                for (i, dsp) in returns.iter_mut().enumerate() {
+                    dsp.bpm = 137.;
+                    dsp.bd[1] = kick;
+                    r.values[5] = [0.0, 0.5, 1.0][i];
+                    let (mut l, mut right) = ([0.0; 64], [0.0; 64]);
+                    // Include asymmetrical peaks to exercise stereo headroom.
+                    l[0] = 0.995;
+                    right[0] = -0.75;
+                    dsp.mix(&r, &[[0.; 64]; 8], 1.0, &mut l, &mut right);
+                    for j in 0..64 {
+                        let mid = 0.5 * (l[j] + right[j]);
+                        if i == 0 {
+                            mono[j] = mid;
+                            if j != 0 {
+                                mid_energy += mid * mid;
+                            }
+                        }
+                        assert!((mono[j] - mid).abs() < 2e-7);
+                        assert!(l[j].abs() <= 1.0 && right[j].abs() <= 1.0);
+                        if j != 0 {
+                            let side = 0.5 * (l[j] - right[j]);
+                            side_energy[i] += side * side;
+                        }
+                    }
+                }
+            }
+            assert_eq!(side_energy[0], 0.0);
+            assert!(side_energy[1] > 0.005 * mid_energy);
+            assert!(side_energy[2] > 2.0 * side_energy[1]);
+            assert!(side_energy[2] < 0.5 * mid_energy);
+        }
+    }
+
+    #[test]
+    fn width_rejects_sub_bass_in_the_reflections() {
+        // Measure the fundamental separately from the harmonics that give
+        // width its audible texture. Both frequencies make whole cycles.
+        let response = |hz: f32| {
+            let mut spread = Reflections::default();
+            let (mut re, mut im) = (0.0, 0.0);
+            for i in 0..8820 {
+                let phase = std::f32::consts::TAU * hz * i as f32 / 44_100.0;
+                let out = spread.sample([0.0; 4], phase.sin() * 0.2, 0.26);
+                if i >= 4410 {
+                    re += phase.cos() * out;
+                    im += phase.sin() * out;
+                }
+            }
+            re.hypot(im) / 2205.0
+        };
+        let audible = response(360.0);
+        assert!(audible > 0.3);
+        assert!(response(60.0) < audible * 0.02);
     }
 
     fn render(source: u8, feeding: u8, depth: f32) -> Vec<f32> {

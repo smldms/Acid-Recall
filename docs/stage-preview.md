@@ -1,6 +1,10 @@
-# ACID RECALL • V2 alpha 10
+# ACID RECALL • V2 alpha 11
 
-Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through S9, including .orb338 and .recall. Previous applications cannot read S9 projects.
+Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through SA, including .orb338 and .recall. Use alpha 11 to open SA projects.
+
+## Foundry IRON 137
+
+Start with Foundry-IRON-137.recall and see Foundry-IRON-137-FR.md for its eight scenes. New Studio sets select IRON independently on each TR and RAT on the shared distortion. Older sets retain CLASSIC and SOFT. In FIT, select a hat or ride for decay. In either drum grid drag from an empty step to write or from an existing hit to erase. Click any hit once to clear it. Right-click a 909 instrument step for a soft hit.
 
 ## Foundry Live 137
 

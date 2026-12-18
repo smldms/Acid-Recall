@@ -195,16 +195,18 @@ impl App {
                 scale: rack.scale.min(voices.width() / 360.0),
                 ..rack
             };
-            for (i, label) in DRUM_NAMES[row - 2].iter().enumerate() {
+            for i in 0..12 {
+                let (label, native) = self.drum_labels(row, i);
                 if accent_button(
                     ui,
                     rack,
                     cell(voices, i, 12),
                     (row, "instrument", i),
-                    label,
+                    native,
                     inst == i,
                     self.machine_colors(row).0,
                 )
+                .on_hover_text(if label == native { label.into() } else { format!("{native} / {label}") })
                 .clicked()
                 {
                     self.panel.select_instrument(row == 2, i);

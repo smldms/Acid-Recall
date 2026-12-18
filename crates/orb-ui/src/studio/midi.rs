@@ -52,6 +52,11 @@ pub fn controls() -> Vec<(String, String)> {
         ));
     }
     for (id, label) in [
+        ("studio.iron808", "TR-808 / Iron percussion"),
+        ("studio.iron909", "TR-909 / Iron percussion"),
+        ("studio.ch808", "TR-808 / Closed hat decay"),
+        ("studio.ride909", "TR-909 / Ride decay"),
+        ("studio.drive", "Distortion / Model"),
         ("duck1.on", "TB-303 A / Sidechain enabled"),
         ("duck1.depth", "TB-303 A / Sidechain depth"),
         ("duck2.on", "TB-303 B / Sidechain enabled"),
@@ -119,7 +124,7 @@ pub fn is_action(id: &str) -> bool {
 
 pub fn is_boolean(id: &str) -> bool {
     acid::target(id).is_some_and(|(_, f)| matches!(f.domain, acid::Domain::Switch))
-        || matches!(id, "studio.enabled" | "studio.rumble.enabled" | "studio.rumble.sync")
+        || matches!(id, "studio.iron808" | "studio.iron909" | "studio.enabled" | "studio.rumble.enabled" | "studio.rumble.sync")
         || matches!(id, "duck1.on" | "duck2.on" | "sampler.dist" | "sampler.on")
         || id.starts_with("sampler")
             && [".reverse", ".mute", ".solo", ".sidechain", ".warp"]
@@ -227,6 +232,11 @@ fn value(settings: &Settings, id: &str) -> f64 {
         return f64::from(field.cc(&settings.synth_slots[row])) / 127.0;
     }
     match id {
+        "studio.iron808" => f64::from(u8::from(settings.iron[0])),
+        "studio.iron909" => f64::from(u8::from(settings.iron[1])),
+        "studio.ch808" => f64::from(settings.hat_tail[0]) / 127.0,
+        "studio.ride909" => f64::from(settings.hat_tail[1]) / 127.0,
+        "studio.drive" => f64::from(settings.drive_model) / 2.0,
         "studio.enabled" => f64::from(u8::from(settings.enabled)),
         "studio.return" => settings.return_gain,
         "studio.predelay" => settings.predelay_ms / 200.0,
@@ -310,7 +320,8 @@ impl App {
         let bus_before = self.studio.settings.sampler_bus;
         let filters_before = self.studio.settings.filters;
         let rumble_before = self.studio.settings.rumble;
-        let trim_before = self.studio.settings.drum_gain_db;
+        let tones = |s: &Settings| (s.drum_gain_db, s.iron, s.hat_tail, s.drive_model);
+        let tones_before = tones(&self.studio.settings);
         let mut lanes_before: [Option<Lane>; 8] = Default::default();
         let duck_before = self.settings.sidechain.clone();
         let mut auditions = Vec::new();
@@ -374,6 +385,11 @@ impl App {
                 continue;
             }
             match id.as_str() {
+                "studio.iron808" => s.iron[0] = raw >= 64,
+                "studio.iron909" => s.iron[1] = raw >= 64,
+                "studio.ch808" => s.hat_tail[0] = raw as u8,
+                "studio.ride909" => s.hat_tail[1] = raw as u8,
+                "studio.drive" => s.drive_model = (v * 2.0).round() as u8,
                 "studio.enabled" => s.enabled = raw >= 64,
                 "studio.return" => s.return_gain = v,
                 "studio.predelay" => s.predelay_ms = v * 200.0,
@@ -458,7 +474,7 @@ impl App {
             || self.studio.settings.sampler_bus != bus_before
             || self.studio.settings.filters != filters_before
             || self.studio.settings.rumble != rumble_before
-            || self.studio.settings.drum_gain_db != trim_before
+            || tones(&self.studio.settings) != tones_before
             || lanes_before.iter().zip(&self.studio.settings.lanes)
                 .any(|(before, lane)| before.as_ref().is_some_and(|old| old != lane))
         {
@@ -520,6 +536,7 @@ impl App {
                 continue;
             }
             let discrete = match id.as_str() {
+                "studio.drive" => Some((2.0, s.drive_model)),
                 "studio.rumble.source" => Some((10.0, s.rumble.source)),
                 "studio.rumble.cadence" => Some((GROOVES.len() as f64, s.rumble.cadence)),
                 _ => None,
@@ -742,7 +759,7 @@ mod tests {
 
     #[test]
     fn all_studio_controls_are_registered_with_correct_midi_behavior() {
-        assert_eq!(controls().len(), 249 + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
+        assert_eq!(controls().len(), 254 + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
         let panel = Panel::new();
         for (id, _) in controls() {
             assert!(kind(&id).is_some(), "{id}");
@@ -761,6 +778,9 @@ mod tests {
     #[test]
     fn selectors_keep_pickup_latched_through_every_quantization_boundary() {
         for id in [
+            "studio.drive",
+            "studio.ch808",
+            "studio.ride909",
             "sampler1.pitch",
             "sampler1.mode",
             "sampler1.choke",
@@ -776,6 +796,9 @@ mod tests {
             }
             let lane = &app.studio.settings.lanes[0];
             match id {
+                "studio.drive" => assert_eq!(app.studio.settings.drive_model, 2),
+                "studio.ch808" => assert_eq!(app.studio.settings.hat_tail[0], 127),
+                "studio.ride909" => assert_eq!(app.studio.settings.hat_tail[1], 127),
                 "sampler1.pitch" => assert_eq!(lane.pitch, 24),
                 "sampler1.mode" => assert_eq!(lane.mode, Mode::Loop),
                 "sampler1.choke" => assert_eq!(lane.choke, 8),

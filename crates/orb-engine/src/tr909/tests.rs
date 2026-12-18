@@ -480,3 +480,60 @@ fn kick_send_isolated_from_snare_and_tracks_voice_level() {
         assert_ne!(*stem, bus);
     }
 }
+
+#[test]
+fn iron_909_uses_four_pitched_voices_and_preserves_ride_and_hats() {
+    let mut d = device(rbs_defaults(), &[row(&[
+        (BD, 2), (LT, 1), (MT, 1), (HT, 1), (CC, 1), (RC, 1),
+        (CH, 1), (OH, 1), (CP, 1), (RS, 1),
+    ])]);
+    d.set_studio_kit(true, 127);
+    d.set_independent_hats(true);
+    d.step(0, 0, 137_000);
+    for (i, col) in [LT, MT, HT, CC].into_iter().enumerate() {
+        let v = &d.pitched[i];
+        let sample = d.iron_bank.voice(col).unwrap();
+        assert!(Arc::ptr_eq(v.v.sample.as_ref().unwrap(), &sample));
+        assert_eq!(d.drum_trigger_count(col), 1);
+    }
+    let old = d.pitched[0].clone();
+    d.live[LT_LEVEL + 1] = 112;
+    d.live[LT_LEVEL + 2] = 0;
+    d.trigger(LT);
+    assert!(d.pitched[0].step > old.step && d.pitched[0].v.m < old.v.m);
+    assert_eq!(slot_of(&d.pitched[4].v.sample), slot::RC as i16);
+    assert_eq!(d.pitched[4].v.m, 1.0);
+    assert_eq!(slot_of(&d.simple[SIMPLE_RS].v.sample), slot::RS as i16);
+    assert_eq!(slot_of(&d.simple[SIMPLE_CP].v.sample), slot::CP as i16);
+    assert_eq!(slot_of(&d.simple[SIMPLE_CH].v.sample), slot::CH as i16);
+    assert_eq!(slot_of(&d.simple[SIMPLE_OH].v.sample), slot::OH as i16);
+    d.set_studio_kit(false, 127);
+    d.trigger(CC);
+    assert_eq!(slot_of(&d.pitched[3].v.sample), slot::CC as i16);
+}
+
+#[test]
+fn studio_909_ride_decay_changes_only_its_own_tail() {
+    let mut d = device(rbs_defaults(), &[]);
+    d.gain = 1.0;
+    d.set_independent_hats(true);
+    let mut last = 0.0;
+    for decay in [0, 64, 127] {
+        d.set_studio_kit(true, decay);
+        d.trigger(RC);
+        let mut bus = [0.0; crate::frame::BLOCK];
+        d.pitched[4].process(&mut bus);
+        assert!(bus[0] > 0.0 && bus[63] > last);
+        last = bus[63];
+        d.trigger(CC);
+        assert_eq!(d.pitched[3].v.m, 1.0);
+        d.trigger(OH);
+        d.trigger(CH);
+        assert_eq!(d.simple[SIMPLE_OH].v.m, d.dt(d.live[OH_DECAY]));
+        assert_eq!(d.simple[SIMPLE_CH].v.m, (d.dt(d.live[CH_DECAY]) as f64).powi(8) as f32);
+    }
+    d.set_studio_kit(false, 0);
+    assert_eq!(d.pitched[4].v.m, 1.0, "playing hit keeps its tail");
+    d.trigger(RC);
+    assert!(d.pitched[4].v.m < 1.0);
+}

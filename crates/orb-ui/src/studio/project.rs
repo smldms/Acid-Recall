@@ -264,6 +264,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bunker_demo_keeps_its_kick_and_two_performance_memories() {
+        let bytes = include_bytes!("../../../../assets/demos/Bunker-150.recall");
+        let project = Project::decode(bytes).unwrap();
+        let runtime = project.prepare().unwrap();
+        assert!(runtime.settings.rumble.enabled && runtime.settings.rumble.sync);
+        assert_eq!(runtime.settings.rumble.source, 1);
+        let saved = project.encode().unwrap();
+        assert!(saved.starts_with(PERFORMANCE_MAGIC));
+        let reopened = Project::decode(&saved).unwrap();
+        let pair: Vec<_> = reopened.metadata.scenes.snapshots().collect();
+        assert_eq!(pair.len(), 2);
+        assert!(!pair[0].settings.synth_slots[1].enabled);
+        assert!(pair[1].settings.synth_slots[1].enabled);
+        assert_eq!(pair[1].settings.synth_slots[1].preset, 37);
+        assert_eq!(pair[0].controls["mixer3.mute"], 1);
+        assert_eq!(pair[1].controls["mixer3.mute"], 0);
+        for scene in pair {
+            assert_eq!(scene.controls["mixer4.mute"], 1);
+            for step in (0..16).step_by(4) {
+                assert_eq!(scene.patterns[3][3 + step * 12], 2);
+            }
+        }
+    }
+
+    #[test]
     fn low_orbit_demo_loads_its_four_bar_chord_into_the_runtime() {
         let project = Project::decode(include_bytes!("../../../../assets/demos/Low-Orbit.recall"))
             .unwrap();

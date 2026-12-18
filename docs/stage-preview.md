@@ -2,6 +2,10 @@
 
 Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through S8, including .orb338 and .recall. Previous applications cannot read S8.
 
+## Play the included Bunker set
+
+Open **Bunker-150.recall** in the preview. Start at low volume, press PLAY and switch to Performance with F12. The two endpoints are ready. Memory 1 plays the 909, synced Bunker, TB A and 808 percussion. Memory 2 mutes the 808, opens the TB filter and brings in Cold Steel. Press AUTO for a 16-bar transition. Ride Pressure and Space. For the drop, mute the 909, select slot 1 and press RECALL one bar before the return. Use Save As to keep the supplied set intact.
+
 ## Two views of one set
 
 F11 toggles fullscreen. F12 switches between Studio and Performance. The arrows cycle rack sizes in Studio. Double-click a machine title to isolate its display and double-click again to restore the previous layout. Solo is separate. In Performance, use the bank letter and 1–8 to change patterns. An unused synth or sampler slot starts as a copy of the active phrase.

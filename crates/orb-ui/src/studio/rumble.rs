@@ -166,11 +166,13 @@ fn control(ui: &mut Ui, area: Rect, i: usize, r: &mut Rumble, bpm: f32) {
     ui.painter()
         .circle_stroke(center, radius, Stroke::new(1.0, Color32::from_gray(70)));
     let angle = |v: f32| std::f32::consts::PI * (-1.25 + 1.5 * v);
-    let arc = (0..=24)
-        .map(|k| center + Vec2::angled(angle(pos * (k as f32 / 24.0))) * radius)
-        .collect();
-    ui.painter()
-        .add(egui::Shape::line(arc, Stroke::new(1.4, LIME)));
+    if pos > 0.0001 {
+        let arc = (0..=24)
+            .map(|k| center + Vec2::angled(angle(pos * (k as f32 / 24.0))) * radius)
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(arc, Stroke::new(1.4, LIME)));
+    }
     ui.painter().line_segment(
         [center, center + Vec2::angled(angle(pos)) * radius * 0.8],
         Stroke::new(1.2, Color32::WHITE),

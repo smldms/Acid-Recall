@@ -537,6 +537,10 @@ impl App {
                 );
             }
             for (end, color) in [(1., EDGE), (value, LIME)] {
+                // A zero-length path has no normal for antialiasing.
+                if end <= 0.0001 {
+                    continue;
+                }
                 p.add(egui::Shape::line(
                     (0..=48)
                         .map(|k| point(end * k as f32 / 48., radius))

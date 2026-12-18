@@ -404,6 +404,9 @@ impl App {
                 if held {
                     let progress =
                         ((self.pads.now - self.pads.armed.unwrap()) / HOLD_SECONDS).clamp(0.0, 1.0);
+                    if progress <= 0.0001 {
+                        continue;
+                    }
                     let points = (0..=32)
                         .map(|step| {
                             let a = std::f32::consts::TAU

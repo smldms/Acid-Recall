@@ -51,7 +51,9 @@ fn rotary(ui: &mut Ui, label: &str, value: &mut f32, ink: Color32, midi: &str, b
     if bipolar {
         painter.line_segment([position(zero, radius-2.0),position(zero, radius+2.0)], Stroke::new(1.0, DIM));
     }
-    painter.add(egui::Shape::line(arc(zero, fraction), Stroke::new(2.5, ink)));
+    if (fraction - zero).abs() > 0.0001 {
+        painter.add(egui::Shape::line(arc(zero, fraction), Stroke::new(2.5, ink)));
+    }
     painter.line_segment([position(fraction, radius * 0.47), position(fraction, radius * 0.74)], Stroke::new(2.0, INK));
     if response.has_focus() {
         painter.circle_stroke(center, radius + 3.0, Stroke::new(1.0, ink));

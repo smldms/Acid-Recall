@@ -1152,6 +1152,7 @@ mod tests {
         a.studio.settings.synth_slots[1].enabled = true;
         a.studio.settings.synth_slots[1].edit_synth = Some(true);
         a.stage.rows = [Size::Compact; 5];
+        a.studio.settings.rumble.values = [0.; 6];
         for live in [false, true] {
             a.set_performance(live);
             for size in [
@@ -1182,6 +1183,13 @@ mod tests {
                 if live {
                     assert!(labels.contains(&"PERFORMANCE MACROS"));
                     assert!(labels.contains(&"FX PADS"));
+                }
+                // Validate the actual GPU input, including idle macro and rumble arcs.
+                for primitive in ctx.tessellate(output.shapes, output.pixels_per_point) {
+                    if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
+                        assert!(mesh.vertices.iter().all(|v| v.pos.is_finite() && v.uv.is_finite()),
+                            "invalid vertex at {size:?}, live={live}");
+                    }
                 }
             }
         }

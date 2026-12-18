@@ -542,14 +542,8 @@ impl App {
         } else {
             (
                 MACHINES[row].into(),
-                if self.iron_active(row) {
-                    let i = if row == 2 { self.panel.inst808 } else { self.panel.inst909 };
-                    let (name, native) = self.drum_labels(row, i);
-                    let kit = if name == native { "IRON" } else { name };
-                    format!("{kit} · {} steps", self.drum_length(row))
-                } else {
-                    format!("{} steps", self.drum_length(row))
-                },
+                format!("{} · {} steps", super::iron::short_name(
+                    &self.drum_labels(row, self.drum_column(row)).0, 10), self.drum_length(row)),
             )
         }
     }
@@ -797,14 +791,17 @@ impl App {
         }
         let mute_x = w * 0.685;
         let filter_x = mute_x - ctl - 5.0;
-        self.activity(
-            ui,
-            row,
-            Rect::from_min_size(
-                pos2(x + 0.517 * w, cy - 6.0 * scale),
-                vec2(filter_x - 0.526 * w, 12.0 * scale),
-            ),
+        let activity = Rect::from_min_size(
+            pos2(x + 0.517 * w, cy - 6.0 * scale),
+            vec2(filter_x - 0.526 * w, 12.0 * scale),
         );
+        // On shorter screens FIT drops the quick row. Keep SOUND directly accessible.
+        if self.stage.fitted() && !expanded && matches!(row, 2 | 3) {
+            let h = band.height().min(28.0 * scale);
+            self.sound_button(ui, rack, row, Rect::from_center_size(activity.center(), vec2(activity.width(), h)));
+        } else {
+            self.activity(ui, row, activity);
+        }
         self.performance_filter(ui, row, square(filter_x));
         let power_id = if row < 4 {
             format!("mixer{}.mute", row + 1)
@@ -979,8 +976,9 @@ impl App {
                     rack.scale,
                     &id,
                     &key.to_uppercase(),
-                    self.panel.toggle_on(&id),
+                    self.panel.insert_active(&id),
                 )
+                .on_hover_text(super::insert_hint(key))
                 .clicked()
                 {
                     self.panel.press(&id, 0.0);
@@ -1022,12 +1020,14 @@ impl App {
             }
         }
         let synth = row < 2 && self.studio.settings.synth_slots[row].editing_synth();
-        for i in 0..4 {
+        let dial_count = if matches!(row, 2 | 3) {
+            self.quick_drum_controls(ui, rack, row, cell(3).union(cell(6)));
+            0
+        } else {
+            4
+        };
+        for i in 0..dial_count {
             let region = cell(i + 3);
-            if matches!(row, 2 | 3) && i == 3 {
-                self.drum_kit_switch(ui, rack, row, region);
-                continue;
-            }
             let side = region.height().min(region.width() * 0.49);
             let dial = Rect::from_center_size(
                 region.left_center() + vec2(side * 0.5 + (region.width() - 2.0 * side) * 0.25, 0.0),
@@ -1049,15 +1049,6 @@ impl App {
                     ("accent", "ACC"),
                 ][i];
                 (format!("tb303_{}.{key}", row + 1), name)
-            } else if row < 4 {
-                let (id, name) = if i < 2 {
-                    self.quick_drum_pair(row)[i]
-                } else if row == 2 {
-                    ("tr808.cp_level", self.drum_labels(2, 7).0)
-                } else {
-                    ("tr909.cp_level", "CLAP")
-                };
-                (id.to_owned(), name)
             } else {
                 let key = ["pan", "delay", "send", "dist"][i];
                 (format!("sampler.{key}"), ["PAN", "DLY", "REV", "DIST"][i])
@@ -1073,8 +1064,9 @@ impl App {
             } else if row == 4 {
                 let bus = &mut self.studio.settings.sampler_bus;
                 if i == 3 {
-                    if mixer_button(ui, region, rack.scale, &id, label, bus.dist).clicked() {
-                        bus.dist = !bus.dist;
+                    let on = bus.dist && self.panel.toggle_on("dist.on");
+                    if mixer_button(ui, region, rack.scale, &id, label, on).clicked() {
+                        self.panel.toggle_sampler_dist(&mut bus.dist);
                         dirty = true;
                     }
                     continue;
@@ -1091,11 +1083,7 @@ impl App {
                     dirty = true;
                 }
             } else {
-                if super::iron::TAIL.contains(&id.as_str()) {
-                    self.tail_knob(ui, rack, row, dial, "");
-                } else {
-                    self.rack_knob(ui, rack, &id, "", dial);
-                }
+                self.rack_knob(ui, rack, &id, "", dial);
             }
             ui.painter().text(
                 label_area.center(),

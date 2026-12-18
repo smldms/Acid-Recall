@@ -1355,6 +1355,24 @@ mod studio_pattern_switch {
     }
 
     #[test]
+    fn polymeter_trs_run_independently_across_the_master_bar() {
+        for [a, b] in [[11, 16], [9, 7], [6, 13]] {
+            let mut frame = session(true, false);
+            for (row, len) in [(2, a), (3, b)] {
+                frame.devices.channels[row].patterns_mut().unwrap()[194 + 1] = len;
+            }
+            for n in 0..=u32::from(a) * u32::from(b) {
+                advance(&mut frame, 767.9 + 48.0 * f64::from(n));
+                for (row, index, len) in [(2, 29, a), (3, 30, b)] {
+                    let channel = &frame.devices.channels[row];
+                    assert_eq!(channel.live()[index], (n % u32::from(len)) as u8);
+                    assert_eq!(channel.drum_trigger_count(1), 1 + u64::from(n / u32::from(len)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn short_studio_loops_start_once_even_at_equal_phase_and_then_run_freely() {
         let mut frame = session(true, false);
         check(&frame, 0, 0, 0);

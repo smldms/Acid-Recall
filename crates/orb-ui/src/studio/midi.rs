@@ -16,6 +16,17 @@ pub(crate) fn registered_controls() -> &'static [(String, String)] {
 
 pub fn controls() -> Vec<(String, String)> {
     let mut out = Vec::new();
+    for (machine, names) in [
+        ("808", ["BD","SD","LT","MT","HT","RS","CP","CB","CY","OH","CH"]),
+        ("909", ["BD","SD","LT","MT","HT","RS","CP","CH","OH","CC","RC"]),
+    ] {
+        for (i, voice) in names.into_iter().enumerate() {
+            for field in ["tune", "decay", "delay"] {
+                out.push((format!("studio.tr{machine}.{}.{field}", i + 1),
+                    format!("TR-{machine} / {voice} / {field}")));
+            }
+        }
+    }
     for index in 1..=5 {
         out.push((format!("studio.filter{index}"), format!("Machine {index} / Filter")));
     }
@@ -216,7 +227,27 @@ fn filter_index(id: &str) -> Option<usize> {
     id.strip_prefix("studio.filter")?.parse::<usize>().ok()?.checked_sub(1).filter(|i| *i < 5)
 }
 
+pub(crate) fn tr_target(id: &str) -> Option<(usize, usize, &str)> {
+    let (machine, part) = id.strip_prefix("studio.tr")?.split_once('.')?;
+    let i = match machine { "808" => 0, "909" => 1, _ => return None };
+    let (column, field) = part.split_once('.')?;
+    let j = column.parse().ok()?;
+    ((1..=11).contains(&j) && matches!(field, "tune" | "delay" | "decay")).then_some((i, j, field))
+}
+
+fn tr_range(lane: &orb_engine::studio::kit::Lane, field: &str) -> (f64, u8) {
+    match field {
+        "tune" => (48.0, (lane.tune + 24) as u8),
+        "delay" => (50.0, lane.delay_ms),
+        _ => (127.0, lane.decay),
+    }
+}
+
 fn value(settings: &Settings, id: &str) -> f64 {
+    if let Some((i, j, field)) = tr_target(id) {
+        let (steps, current) = tr_range(&settings.kits[i].lanes[j], field);
+        return f64::from(current) / steps;
+    }
     if let Some(name) = id.strip_prefix("studio.rumble.") {
         let r = settings.rumble;
         return match name {
@@ -320,7 +351,7 @@ impl App {
         let bus_before = self.studio.settings.sampler_bus;
         let filters_before = self.studio.settings.filters;
         let rumble_before = self.studio.settings.rumble;
-        let tones = |s: &Settings| (s.drum_gain_db, s.iron, s.hat_tail, s.drive_model);
+        let tones = |s: &Settings| (s.drum_gain_db, s.iron, s.hat_tail, s.drive_model, s.kits.clone());
         let tones_before = tones(&self.studio.settings);
         let mut lanes_before: [Option<Lane>; 8] = Default::default();
         let duck_before = self.settings.sidechain.clone();
@@ -364,6 +395,15 @@ impl App {
                 continue;
             }
             let s = &mut self.studio.settings;
+            if let Some((i, j, field)) = tr_target(id) {
+                let lane = &mut std::sync::Arc::make_mut(&mut s.kits[i]).lanes[j];
+                match field {
+                    "tune" => lane.tune = (v * 48.0).round() as i8 - 24,
+                    "delay" => lane.delay_ms = (v * 50.0).round() as u8,
+                    _ => lane.decay = raw as u8,
+                }
+                continue;
+            }
             if let Some(name) = id.strip_prefix("studio.rumble.") {
                 match name {
                     "enabled" => s.rumble.enabled = raw >= 64,
@@ -536,6 +576,8 @@ impl App {
                 continue;
             }
             let discrete = match id.as_str() {
+                name if name.starts_with("studio.tr") => tr_target(name)
+                    .map(|(i,j,field)| tr_range(&s.kits[i].lanes[j], field)),
                 "studio.drive" => Some((2.0, s.drive_model)),
                 "studio.rumble.source" => Some((10.0, s.rumble.source)),
                 "studio.rumble.cadence" => Some((GROOVES.len() as f64, s.rumble.cadence)),
@@ -759,7 +801,7 @@ mod tests {
 
     #[test]
     fn all_studio_controls_are_registered_with_correct_midi_behavior() {
-        assert_eq!(controls().len(), 254 + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
+        assert_eq!(controls().len(), 254 + 66 + KNOBS.len() + 4 + 5 + 2 * acid::FIELDS.len());
         let panel = Panel::new();
         for (id, _) in controls() {
             assert!(kind(&id).is_some(), "{id}");
@@ -778,6 +820,9 @@ mod tests {
     #[test]
     fn selectors_keep_pickup_latched_through_every_quantization_boundary() {
         for id in [
+            "studio.tr808.11.delay",
+            "studio.tr909.1.tune",
+            "studio.tr909.11.decay",
             "studio.drive",
             "studio.ch808",
             "studio.ride909",
@@ -796,6 +841,9 @@ mod tests {
             }
             let lane = &app.studio.settings.lanes[0];
             match id {
+                "studio.tr808.11.delay" => assert_eq!(app.studio.settings.kits[0].lanes[11].delay_ms, 50),
+                "studio.tr909.1.tune" => assert_eq!(app.studio.settings.kits[1].lanes[1].tune, 24),
+                "studio.tr909.11.decay" => assert_eq!(app.studio.settings.kits[1].lanes[11].decay, 127),
                 "studio.drive" => assert_eq!(app.studio.settings.drive_model, 2),
                 "studio.ch808" => assert_eq!(app.studio.settings.hat_tail[0], 127),
                 "studio.ride909" => assert_eq!(app.studio.settings.hat_tail[1], 127),

@@ -100,6 +100,10 @@ impl Bank {
         }
     }
 
+    pub(crate) fn snapshots_mut(&mut self) -> impl Iterator<Item = &mut Snapshot> {
+        self.entries.iter_mut().map(|e| e.scene.as_mut())
+    }
+
     pub(crate) fn snapshots(&self) -> impl Iterator<Item = &Snapshot> {
         self.entries.iter().map(|e| e.scene.as_ref())
     }
@@ -712,6 +716,31 @@ mod tests {
     use crate::model::Panel;
     fn scene() -> Snapshot {
         App::new(Panel::new(), None).capture_scene()
+    }
+
+    #[test]
+    fn custom_tr_voices_follow_sound_and_machine_locks_and_morph_their_trims() {
+        let live = scene();
+        let mut next = live.clone();
+        for kit in &mut next.settings.kits {
+            let lane = &mut std::sync::Arc::make_mut(kit).lanes[8];
+            lane.delay_ms = 24;
+            lane.tune = -12;
+            lane.decay = 81;
+            lane.source = 4;
+        }
+        let mut bank = Bank::default();
+        bank.targets[4] = false;
+        bank.protected.insert("studio.tr909.8.delay".into(), RECALL);
+        let full = bank.mask(&live, &next, Mode::Full, RECALL);
+        assert_eq!(full.settings.kits[0], live.settings.kits[0]);
+        let lane = &full.settings.kits[1].lanes[8];
+        assert_eq!((lane.delay_ms, lane.tune, lane.source), (0, -12, 4));
+        let pattern = bank.mask(&live, &next, Mode::Pattern, RECALL);
+        assert_eq!(pattern.settings.kits, live.settings.kits);
+        let half = music::morph(&live, &next, 500);
+        let lane = &half.settings.kits[1].lanes[8];
+        assert_eq!((lane.delay_ms, lane.tune, lane.decay), (12, -6, 104));
     }
 
     #[test]

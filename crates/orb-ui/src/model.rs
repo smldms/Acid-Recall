@@ -765,6 +765,54 @@ impl Panel {
         }
     }
 
+    // A stored routing is independent from its processor's bypass. Preserve
+    // both for save/Recall, but use the effective state on the Studio strip.
+    fn processor(name: &str) -> Option<&'static str> {
+        match name {
+            "dist" => Some("dist.on"),
+            "pcf" => Some("pcf.on"),
+            "comp" => Some("comp.on"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn insert_active(&self, id: &str) -> bool {
+        let gate = id.split_once('.').and_then(|(_, name)| Self::processor(name));
+        self.toggle_on(id) && gate.is_none_or(|key| self.toggle_on(key))
+    }
+
+    /// Absolute MIDI OFF must clear a route even if its shared processor
+    /// is bypassed. ON also wakes that processor in the same gesture.
+    pub(crate) fn set_mixer_switch(&mut self, id: &str, on: bool) {
+        let Some((section, name)) = id.split_once('.') else { return };
+        let Some(row) = index_of(section, "mixer").filter(|&n| n < 4) else { return };
+        if self.toggle_on(id) != on {
+            match name {
+                "pcf" => {
+                    self.pcf_id = if on { row as u8 + 1 } else { 0 };
+                    self.set_event("mixer.pcf_id", i32::from(self.pcf_id));
+                }
+                "comp" => {
+                    self.comp_id = if on { row as u8 + 2 } else { 0 };
+                    self.set_event("mixer.comp_id", i32::from(self.comp_id));
+                }
+                _ => self.flip(id),
+            }
+        }
+        if on && let Some(gate) = Self::processor(name) && !self.toggle_on(gate) {
+            self.flip(gate);
+        }
+    }
+
+    pub(crate) fn toggle_sampler_dist(&mut self, routed: &mut bool) {
+        if self.toggle_on("dist.on") {
+            *routed = !*routed;
+        } else {
+            *routed = true;
+            self.flip("dist.on");
+        }
+    }
+
     /// The mouse-down action of a toggle, trigger, grid, radio or mode control.
     /// `now` is the time in seconds (for the 303 note flash).
     pub fn press(&mut self, id: &str, now: f64) {
@@ -789,26 +837,7 @@ impl Panel {
                 self.flam_button = !self.flam_button;
             }
             s if s.starts_with("mixer") => {
-                let c = index_of(s, "mixer").unwrap_or(0).min(3);
-                match name {
-                    "pcf" => {
-                        self.pcf_id = if self.pcf_id as usize == c + 1 {
-                            0
-                        } else {
-                            c as u8 + 1
-                        };
-                        self.set_event("mixer.pcf_id", self.pcf_id as i32);
-                    }
-                    "comp" => {
-                        self.comp_id = if self.comp_id as usize == c + 2 {
-                            0
-                        } else {
-                            c as u8 + 2
-                        };
-                        self.set_event("mixer.comp_id", self.comp_id as i32);
-                    }
-                    _ => self.flip(id),
-                }
+                self.set_mixer_switch(id, !self.insert_active(id));
             }
             "master" if name == "comp" => {
                 // A project may route COMP to the master with the processor

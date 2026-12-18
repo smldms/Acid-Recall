@@ -21,7 +21,7 @@ use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
 use crate::seq::TrackMut;
-use crate::studio::iron;
+use crate::studio::{iron, kit, kit_play};
 use crate::tables::data::{
     TR808_DECAY, TR808_SD_NOISE_SAMPLE, TR808_SD_NOISE_SEQ, TR808_SD_SAMPLE, TR808_TONE,
 };
@@ -135,6 +135,7 @@ pub struct Tr808 {
     /// Studio-only settings, outside the vintage controller bytes. Latched per hit.
     iron: bool,
     iron_bank: iron::Bank,
+    rack: kit_play::Rack,
     ch_multiplier: f32,
     /// Optional sidechain event bookkeeping; independent of the original DSP state.
     kicks: u64,
@@ -201,6 +202,7 @@ impl Tr808 {
             independent_hats: false,
             iron: false,
             iron_bank: iron::Bank::new(0),
+            rack: kit_play::Rack::new(0),
             ch_multiplier: 1.0,
             kicks: 0,
             kick_audio: [0.0; 64],
@@ -255,11 +257,40 @@ impl Tr808 {
     /// Instrument `i` (`sub_10027894`, cases 1..11).
     fn trigger(&mut self, i: usize) {
         let lv = self.live;
-        if (1..12).contains(&i) {
-            self.triggers[i] = self.triggers[i].wrapping_add(1);
+        const LEVEL: [usize; 12] = [
+            0, BD_LEVEL, SD_LEVEL, LT_LEVEL, MT_LEVEL, HT_LEVEL, RS_LEVEL, CP_LEVEL, CB_LEVEL,
+            CY_LEVEL, OH_LEVEL, CH_LEVEL,
+        ];
+        if !(1..12).contains(&i) {
+            return;
         }
-        if i == BD && lv[BD_LEVEL] != 0 {
-            self.kicks = self.kicks.wrapping_add(1);
+        let level = lv[LEVEL[i]];
+        // One-shots share this lane's fader, accent and the machine's insert
+        // routing. Their original pitch and tail are the neutral settings.
+        let gain = (f32::from(level) / 127.0).powi(2) * self.accent;
+        if self.rack.trigger(
+            i,
+            &self.iron_bank,
+            gain,
+            &mut self.triggers,
+            &mut self.kicks,
+        ) {
+            // The new hit replaces the native tail. It must not resume
+            // when switching back to the original kit or to Vintage mode.
+            match i {
+                BD => {
+                    self.filter[FILTER_BD_A].silence();
+                    self.filter[FILTER_BD_B].silence();
+                }
+                SD => self.dual.silence(),
+                LT..=HT => self.pitched[i - LT].silence(),
+                RS..=CB => self.simple[i - RS].silence(),
+                CY => self.filter[FILTER_CY].silence(),
+                OH => self.simple[SIMPLE_OH].silence(),
+                CH => self.simple[SIMPLE_CH].silence(),
+                _ => {}
+            }
+            return;
         }
         match i {
             BD => self.bass_or_cymbal(true),
@@ -289,24 +320,31 @@ impl Tr808 {
                     _ => (SIMPLE_CB, lv[CB_LEVEL], slot::CB),
                 };
                 let g = st(self.level(level, LEVEL_SCALE));
-                let s = if self.iron && matches!(sample, slot::MA | slot::CB) {
+                let s = if matches!(i, CP | CB)
+                    && self
+                        .rack
+                        .uses_iron(i, self.iron && matches!(sample, slot::MA | slot::CB))
+                {
                     self.iron_bank.voice(i)
                 } else {
                     self.sample(sample)
                 };
                 self.simple[voice].trigger(s, g, NO_DECAY, 0);
+                self.simple[voice].v.tune(self.rack.ratio(i));
             }
             OH => {
                 // 0x10027DDB: level >> 1, hold 4*decay, m 0.998
                 let g = st(self.level(lv[OH_LEVEL] >> 1, LEVEL_SCALE));
                 let s = self.sample(slot::OH);
                 self.simple[SIMPLE_OH].trigger(s, g, OH_DECAY_M, 4 * lv[OH_DECAY] as u32);
+                self.simple[SIMPLE_OH].v.tune(self.rack.ratio(i));
             }
             CH => {
                 // 0x10027E90: (2*level)/3, then every SIMPLE voice's hold is cleared (the choke)
                 let g = st(self.level(((2 * lv[CH_LEVEL] as i32) / 3) as u8, LEVEL_SCALE));
                 let s = self.sample(slot::CH);
                 self.simple[SIMPLE_CH].trigger(s, g, self.ch_multiplier, 0);
+                self.simple[SIMPLE_CH].v.tune(self.rack.ratio(i));
                 for (i, v) in self.simple.iter_mut().enumerate() {
                     if !self.independent_hats || i != SIMPLE_OH {
                         v.set_hold(0);
@@ -343,12 +381,15 @@ impl Tr808 {
         let m = TR808_DECAY[(decay >> 3) as usize];
         let x = self.level(level, LEVEL_SCALE);
         let g = if bd { st((ONE - c as f64) * x) } else { st(x) };
-        let s = if self.iron && !bd {
+        let s = if !bd && self.rack.uses_iron(CY, self.iron) {
             self.iron_bank.voice(CY)
         } else {
             self.sample(sample)
         };
         self.filter[voice].trigger(s, g, m, 0, c);
+        self.filter[voice]
+            .v
+            .tune(self.rack.ratio(if bd { BD } else { CY }));
     }
 
     /// `sub_1002A1E4`: the snare on the DUAL voice; the noise sample follows SEQ808 at the
@@ -364,6 +405,7 @@ impl Tr808 {
         let b = TR808_SD_NOISE_SAMPLE[TR808_SD_NOISE_SEQ[c as usize] as usize] as usize + 1;
         let (sa, sb) = (self.sample(a), self.sample(b));
         self.dual.trigger(sa, g1, NO_DECAY, 0, sb, g2);
+        self.dual.v.tune(self.rack.ratio(SD));
     }
 
     /// `sub_1002A004`: a tom (selector set) or conga on its PITCHED voice.
@@ -384,13 +426,16 @@ impl Tr808 {
         let step = self.tom_step[tune as usize & 127] as u32;
         // The CON/TOM switches become FULL/TIGHT on the Studio kit. Both
         // articulations track the original per-voice tuning and accent.
-        let (s, decay) = if self.iron {
+        let (s, decay) = if self.rack.uses_iron(i, self.iron) {
             let tight = 0.996; // ~78 ms to −60 dB at 44.1 kHz
-            (self.iron_bank.voice(i), if select == 0 { NO_DECAY } else { tight })
+            (
+                self.iron_bank.voice(i),
+                if select == 0 { NO_DECAY } else { tight },
+            )
         } else {
             (self.sample(sample), NO_DECAY)
         };
-        self.pitched[i - LT].trigger(s, g, decay, 0, step);
+        self.pitched[i - LT].trigger(s, g, decay, 0, self.rack.step(i, step));
     }
 
     /// The live parameters from the pattern-mode copy.
@@ -526,6 +571,7 @@ impl SongDevice for Tr808 {
 
     /// Slot 6, 0x1002A2D0: slot 1 (0x1001EB30) on every voice.
     fn silence(&mut self) {
+        self.rack.silence();
         for v in &mut self.simple {
             v.silence();
         }
@@ -593,6 +639,7 @@ impl SongDevice for Tr808 {
 impl ChannelDevice for Tr808 {
     fn set_studio_tick(&mut self, previous: Option<i32>) {
         self.studio_tick = previous;
+        self.rack.advance(&mut self.triggers, &mut self.kicks);
     }
 
     fn set_drum_bank(&mut self, bank: Option<Arc<crate::studio::drums::Bank>>) {
@@ -600,6 +647,9 @@ impl ChannelDevice for Tr808 {
     }
     fn drum_trigger_count(&self, voice: usize) -> u64 {
         self.triggers.get(voice).copied().unwrap_or(0)
+    }
+    fn set_voice_kit(&mut self, kit: Option<&Arc<kit::Kit>>) {
+        self.rack.set(kit);
     }
     fn set_studio_kit(&mut self, iron: bool, decay: u8) {
         self.iron = iron;
@@ -659,17 +709,18 @@ impl ChannelDevice for Tr808 {
     fn process(&mut self, bus: &mut Block, _ctx: &BlockContext) {
         bus.fill(0.0);
         let [a, b, cy] = &mut self.filter;
-        a.process(bus);
-        b.process(bus);
-        // Both BD filter tails have rendered. No snare, tom or cymbal yet.
+        self.rack.mix(BD, bus, |out| {
+            a.process(out);
+            b.process(out);
+        });
         self.kick_audio = *bus;
-        self.dual.process(bus);
-        for v in &mut self.pitched {
-            v.process(bus);
+        self.rack.mix(SD, bus, |out| self.dual.process(out));
+        for (i, v) in self.pitched.iter_mut().enumerate() {
+            self.rack.mix(LT + i, bus, |out| v.process(out));
         }
-        for v in &mut self.simple {
-            v.process(bus);
+        for (i, v) in [RS, CP, CB, OH, CH].into_iter().zip(&mut self.simple) {
+            self.rack.mix(i, bus, |out| v.process(out));
         }
-        cy.process(bus);
+        self.rack.mix(CY, bus, |out| cy.process(out));
     }
 }

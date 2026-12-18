@@ -537,3 +537,47 @@ fn studio_909_ride_decay_changes_only_its_own_tail() {
     d.trigger(RC);
     assert!(d.pitched[4].v.m < 1.0);
 }
+
+#[test]
+fn studio_mixed_909_kit_keeps_native_velocities_and_independent_hat_level() {
+    let mut d = device(
+        rbs_defaults(),
+        &[row(&[(CH, 1), (OH, 1), (CC, 1), (LT, 2)])],
+    );
+    d.set_studio_kit(true, 127);
+    d.set_closed_hat_level(Some(0));
+    let mut kit = kit::Kit::default();
+    kit.lanes[LT].source = kit::CLASSIC;
+    for i in [CH, OH] {
+        kit.lanes[i].import(
+            "pulse".into(),
+            Arc::new(Sample::from_audio(&[4096; crate::frame::BLOCK])),
+        );
+    }
+    d.set_voice_kit(Some(&Arc::new(kit)));
+    d.step(0, 0, 137_000);
+    assert_eq!(slot_of(&d.pitched[0].v.sample), slot::LT as i16);
+    assert!(Arc::ptr_eq(
+        d.pitched[3].v.sample.as_ref().unwrap(),
+        &d.iron_bank.voice(CC).unwrap()
+    ));
+    let context = BlockContext {
+        tables: &crate::tables::Tables::new(),
+        meter_index: 0,
+        tempo: 137_000,
+        tick: 0,
+        stack_word: None,
+    };
+    let mut bus = [0.; crate::frame::BLOCK];
+    let mut pulse = |col, velocity| {
+        d.silence();
+        d.gain = velocity;
+        d.trigger(col);
+        d.process(&mut bus, &context);
+        bus[0]
+    };
+    assert_eq!(pulse(CH, 1.), 0.);
+    let normal = pulse(OH, 1.);
+    assert!(normal > 0.);
+    assert_eq!(pulse(OH, 2.), normal * 2.);
+}

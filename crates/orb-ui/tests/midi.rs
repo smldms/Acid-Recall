@@ -451,3 +451,20 @@ fn the_midi_window_renders_without_a_connected_device() {
     assert!(app.midi.open);
     assert!(!app.settings.midi.enabled);
 }
+
+#[test]
+fn insert_cc_reactivates_or_disarms_a_bypassed_route_without_a_second_press() {
+    let mut panel = Panel::new();
+    let mut router = Router::default();
+    for fx in ["dist", "pcf", "comp"] {
+        let id = format!("mixer3.{fx}");
+        let gate = format!("{fx}.on");
+        let c = config(&id, false);
+        for value in [127, 127, 0] {
+            panel.adopt(&gate, 0);
+            router.apply(cc(1, value), &c, &mut panel, 0.0);
+            assert_eq!(panel.toggle_on(&id), value > 0);
+            assert_eq!(panel.toggle_on(&gate), value > 0);
+        }
+    }
+}

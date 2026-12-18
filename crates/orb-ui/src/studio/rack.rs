@@ -638,6 +638,7 @@ impl App {
             FontId::proportional(12.0 * scale),
             Color32::from_rgb(133, 138, 136),
         );
+        let space_enabled = self.studio.settings.enabled;
         ui.add_enabled_ui(active && !self.studio.history_restoring, |ui| {
             let bus = &mut self.studio.settings.sampler_bus;
             if crate::graphite_rack::machine_power_button(
@@ -705,13 +706,13 @@ impl App {
                 scale,
                 "sampler.dist",
                 "DIST",
-                bus.dist,
+                bus.dist && self.panel.toggle_on("dist.on"),
             )
             .clicked()
             {
-                bus.dist = !bus.dist;
+                self.panel.toggle_sampler_dist(&mut bus.dist);
             }
-            let on = bus.reverb_send > 0.0;
+            let on = self.studio.settings.enabled && bus.reverb_send > 0.0;
             if crate::graphite_rack::mixer_button(
                 ui,
                 at(106.0, 89.0, 82.0, 21.0),
@@ -722,7 +723,10 @@ impl App {
             )
             .clicked()
             {
-                bus.reverb_send = if on { 0.0 } else { 0.3 };
+                crate::graphite_rack::toggle_reverb(
+                    &mut self.studio.settings.enabled,
+                    &mut bus.reverb_send,
+                );
             }
             let mut reverb = (bus.reverb_send * 1000.0).round() as i32;
             if crate::graphite_rack::mix_knob(
@@ -738,6 +742,11 @@ impl App {
                 bus.reverb_send = f64::from(reverb) / 1000.0;
             }
         });
+        // A restored return alone does not change the sampler history.
+        if self.studio.settings.enabled != space_enabled {
+            self.studio.changed();
+            self.doc.modified = true;
+        }
     }
 
     pub(crate) fn graphite_sampler(&mut self, ui: &mut Ui, rect: Rect) {

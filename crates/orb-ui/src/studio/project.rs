@@ -18,6 +18,7 @@ const CYCLES_MAGIC: &[u8; 8] = b"ORB338S9";
 // Hex A keeps the eight-byte signature. Old readers must not silently
 // substitute classic drums and the old saturation when opening an IRON set.
 const IRON_MAGIC: &[u8; 8] = b"ORB338SA";
+const KIT_MAGIC: &[u8; 8] = b"ORB338SB";
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
@@ -100,6 +101,8 @@ fn take<'a>(bytes: &mut &'a [u8], limit: usize) -> Result<&'a [u8], String> {
     Ok(payload)
 }
 
+mod tr_audio;
+
 impl Project {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         validate_bank(self.waves.iter().flatten().map(|w| w.frames.len()))?;
@@ -157,7 +160,8 @@ impl Project {
         };
         let iron = uses_iron(&self.metadata.settings)
             || self.metadata.scenes.snapshots().any(|s| uses_iron(&s.settings));
-        let version = if iron { IRON_MAGIC } else if cycles { CYCLES_MAGIC } else if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
+        let custom = tr_audio::has_kits(&self.metadata);
+        let version = if custom { KIT_MAGIC } else if iron { IRON_MAGIC } else if cycles { CYCLES_MAGIC } else if performance {PERFORMANCE_MAGIC} else if modular_rack { MODULAR_RACK_MAGIC } else if uses_bar_grid { BAR_RATE_MAGIC } else if needs_hybrid { HYBRID_SYNTH_MAGIC } else if has_synth_data { EXTENDED_SYNTH_MAGIC } else { MAGIC };
         let mut out = version.to_vec();
         let metadata = toml::to_string(&self.metadata).map_err(|e| e.to_string())?;
         if metadata.len() > MAX_METADATA_BYTES {
@@ -180,17 +184,21 @@ impl Project {
             }
             put(&mut out, &bytes)?;
         }
+        if custom {
+            tr_audio::append(self, &mut out)?;
+        }
         if out.len()>MAX_BYTES{return Err("Studio project exceeds 256 MiB".into())}
         Ok(out)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC]
+        if bytes.len() > MAX_BYTES || ![MAGIC, SYNTH_MAGIC, EXTENDED_SYNTH_MAGIC, HYBRID_SYNTH_MAGIC, BAR_RATE_MAGIC, MODULAR_RACK_MAGIC, PERFORMANCE_MAGIC, CYCLES_MAGIC, IRON_MAGIC, KIT_MAGIC]
             .iter().any(|magic| bytes.starts_with(&magic[..]))
         {
-            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SA)".into());
+            return Err("Not a supported Studio project (expected ORB338S2 through ORB338SB)".into());
         }
-        let legacy_bar_grid = !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC) && !bytes.starts_with(IRON_MAGIC);
+        let custom = bytes.starts_with(KIT_MAGIC);
+        let legacy_bar_grid = !custom && !bytes.starts_with(BAR_RATE_MAGIC) && !bytes.starts_with(MODULAR_RACK_MAGIC) && !bytes.starts_with(PERFORMANCE_MAGIC) && !bytes.starts_with(CYCLES_MAGIC) && !bytes.starts_with(IRON_MAGIC);
         let mut bytes = &bytes[8..];
         let mut metadata: Metadata = toml::from_str(
             std::str::from_utf8(take(&mut bytes, MAX_METADATA_BYTES)?).map_err(|e| e.to_string())?,
@@ -255,6 +263,11 @@ impl Project {
                 frames.push(frame.map(|x| if x.abs() < 1e-20 { 0.0 } else { x }));
             }
             *slot = Some(Arc::new(Wave { frames }));
+        }
+        if custom {
+            tr_audio::restore(&mut metadata, &mut bytes, bank_frames * 8)?;
+        } else if tr_audio::has_kits(&metadata) {
+            return Err("TR voices require a Studio SB project".into());
         }
         if !bytes.is_empty() {
             return Err("Unexpected trailing Studio project data".into());

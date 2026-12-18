@@ -1016,10 +1016,9 @@ impl Audio {
 
     fn apply_studio_settings(&mut self, settings: orb_engine::studio::PreparedSettings) {
         let old = if let Some(studio) = &mut self.current.frame.studio {
-            for (channel, bank) in self.current.frame.devices.channels[2..]
-                .iter_mut().zip(&settings.get().drum_patterns)
-            {
-                channel.set_drum_bank(Some(bank.clone()));
+            for (i, channel) in self.current.frame.devices.channels[2..].iter_mut().enumerate() {
+                channel.set_drum_bank(Some(settings.get().drum_patterns[i].clone()));
+                channel.set_voice_kit(Some(&settings.get().kits[i]));
             }
             studio.replace_prepared_settings(settings)
         } else {
@@ -1040,17 +1039,16 @@ impl Audio {
             Command::StudioClear => {
                 for channel in &mut self.current.frame.devices.channels[2..] {
                     channel.set_drum_bank(None);
+                    channel.set_voice_kit(None);
                 }
                 if let Some(old) = self.current.frame.studio.take() {
                     self.throw(Garbage::Studio(old));
                 }
             }
             Command::Studio(studio) => {
-                for (channel, bank) in self.current.frame.devices.channels[2..]
-                    .iter_mut()
-                    .zip(&studio.settings.drum_patterns)
-                {
-                    channel.set_drum_bank(Some(bank.clone()));
+                for (i, channel) in self.current.frame.devices.channels[2..].iter_mut().enumerate() {
+                    channel.set_drum_bank(Some(studio.settings.drum_patterns[i].clone()));
+                    channel.set_voice_kit(Some(&studio.settings.kits[i]));
                 }
                 if let Some(old) = self.current.frame.studio.replace(studio) {
                     self.throw(Garbage::Studio(old));
@@ -1338,14 +1336,7 @@ impl Audio {
                 studio.sampler.stop();
             }
         }
-        if let Some(studio) = &new.frame.studio {
-            for (channel, bank) in new.frame.devices.channels[2..]
-                .iter_mut()
-                .zip(&studio.settings.drum_patterns)
-            {
-                channel.set_drum_bank(Some(bank.clone()));
-            }
-        }
+        new.frame.sync_studio_drum_banks();
         let old = std::mem::replace(&mut self.current, new);
         self.throw(Garbage::Engine(old));
         self.generation += 1;

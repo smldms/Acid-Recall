@@ -26,7 +26,7 @@ use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
 use crate::seq::TrackMut;
-use crate::studio::iron;
+use crate::studio::{iron, kit, kit_play};
 use crate::tables::data::{
     TR909_BD_ATTACK, TR909_SD_NOISE_SAMPLE, TR909_SD_NOISE_SEQ, TR909_SD_SAMPLE,
 };
@@ -179,6 +179,7 @@ pub struct Tr909 {
     /// Studio-only settings, outside the vintage controller bytes. Latched per hit.
     iron: bool,
     iron_bank: iron::Bank,
+    rack: kit_play::Rack,
     ride_multiplier: f32,
     closed_hat_level: Option<u8>,
     /// Optional sidechain event bookkeeping; independent of the original DSP state.
@@ -253,6 +254,7 @@ impl Tr909 {
             independent_hats: false,
             iron: false,
             iron_bank: iron::Bank::new(1),
+            rack: kit_play::Rack::new(1),
             ride_multiplier: 1.0,
             closed_hat_level: None,
             kicks: 0,
@@ -312,11 +314,43 @@ impl Tr909 {
     /// the gain in [`Tr909::gain`].
     fn trigger(&mut self, i: usize) {
         let lv = self.live;
-        if (1..12).contains(&i) {
-            self.triggers[i] = self.triggers[i].wrapping_add(1);
+        const LEVEL: [usize; 12] = [
+            0, BD_LEVEL, SD_LEVEL, LT_LEVEL, MT_LEVEL, HT_LEVEL, RS_LEVEL, CP_LEVEL, HH_LEVEL,
+            HH_LEVEL, CC_LEVEL, RC_LEVEL,
+        ];
+        if !(1..12).contains(&i) {
+            return;
         }
-        if i == BD && lv[BD_LEVEL] != 0 {
-            self.kicks = self.kicks.wrapping_add(1);
+        let level = if i == CH {
+            self.closed_hat_level.unwrap_or(lv[HH_LEVEL])
+        } else {
+            lv[LEVEL[i]]
+        };
+        // One-shots share this lane's fader, accent and the machine's insert
+        // routing. Their original pitch and tail are the neutral settings.
+        let gain = (f32::from(level) / 127.0).powi(2) * self.gain;
+        if self.rack.trigger(
+            i,
+            &self.iron_bank,
+            gain,
+            &mut self.triggers,
+            &mut self.kicks,
+        ) {
+            // The new hit replaces the native tail. It must not resume
+            // when switching back to the original kit or to Vintage mode.
+            match i {
+                BD => {
+                    self.filter[FILTER_BD_A].silence();
+                    self.filter[FILTER_BD_B].silence();
+                }
+                SD => self.dual.silence(),
+                LT..=HT => self.pitched[i - LT].silence(),
+                RS..=OH => self.simple[i - RS].silence(),
+                CC => self.pitched[3].silence(),
+                RC => self.pitched[4].silence(),
+                _ => {}
+            }
+            return;
         }
         match i {
             BD => self.bass(lv[BD_LEVEL], lv[BD_DECAY], lv[BD_TUNE], lv[BD_ATTACK]),
@@ -384,6 +418,7 @@ impl Tr909 {
         let g = st((((LEVEL_SCALE as f64 * l) * l) * c as f64) * self.gain as f64);
         let s = self.sample(sample);
         self.simple[voice].trigger(s, g, m, 0);
+        self.simple[voice].v.tune(self.rack.ratio(i));
     }
 
     /// `sub_1002DA24(sample, level, tune, decay, i)`: a tom or cymbal on its PITCHED voice,
@@ -401,12 +436,12 @@ impl Tr909 {
         let m = if i == RC { self.ride_multiplier } else { self.dt(decay) };
         // `mov dx, word_1014E54C[eax*2]`
         let step = self.tom_step[tune as usize & 127] as u32;
-        let s = if self.iron && matches!(i, LT | MT | HT | CC) {
+        let s = if self.rack.uses_iron(i, self.iron) && matches!(i, LT | MT | HT | CC) {
             self.iron_bank.voice(i)
         } else {
             self.sample(sample)
         };
-        self.pitched[voice].trigger(s, g, m, 0, step);
+        self.pitched[voice].trigger(s, g, m, 0, self.rack.step(i, step));
     }
 
     /// `sub_1002DB24(level, decay, tune, attack)`: the bass drum on a FILTER voice. The sample
@@ -432,6 +467,7 @@ impl Tr909 {
         let m = self.dt(decay);
         let s = self.sample(sample);
         self.filter[voice].trigger(s, g, m, 0, c);
+        self.filter[voice].v.tune(self.rack.ratio(BD));
     }
 
     /// `sub_1002DC54(level, tone, tune, snappy, i)`: the snare on the DUAL voice. A is
@@ -447,6 +483,7 @@ impl Tr909 {
         let (sa, sb) = (self.sample(a), self.sample(b));
         self.dual
             .trigger(sa, g1, SD_DECAY_M, tone as u32 + SD_HOLD, sb, g2);
+        self.dual.v.tune(self.rack.ratio(SD));
     }
 
     /// The live parameters from the pattern-mode copy.
@@ -614,6 +651,7 @@ impl SongDevice for Tr909 {
 
     /// Slot 6, 0x1002DD40: slot 1 (0x1001EB30) on every voice.
     fn silence(&mut self) {
+        self.rack.silence();
         for v in &mut self.simple {
             v.silence();
         }
@@ -687,6 +725,7 @@ impl SongDevice for Tr909 {
 impl ChannelDevice for Tr909 {
     fn set_studio_tick(&mut self, previous: Option<i32>) {
         self.studio_tick = previous;
+        self.rack.advance(&mut self.triggers, &mut self.kicks);
     }
 
     fn set_drum_bank(&mut self, bank: Option<Arc<crate::studio::drums::Bank>>) {
@@ -694,6 +733,9 @@ impl ChannelDevice for Tr909 {
     }
     fn drum_trigger_count(&self, voice: usize) -> u64 {
         self.triggers.get(voice).copied().unwrap_or(0)
+    }
+    fn set_voice_kit(&mut self, kit: Option<&Arc<kit::Kit>>) {
+        self.rack.set(kit);
     }
     fn set_studio_kit(&mut self, iron: bool, decay: u8) {
         self.iron = iron;
@@ -763,21 +805,22 @@ impl ChannelDevice for Tr909 {
     /// export, so all go to bus 0).
     fn process(&mut self, bus: &mut Block, _ctx: &BlockContext) {
         bus.fill(0.0);
-        for v in &mut self.filter {
-            v.process(bus);
-        }
-        // Both BD filter tails have rendered. No snare, tom or cymbal yet.
+        self.rack.mix(BD, bus, |out| {
+            for v in &mut self.filter {
+                v.process(out);
+            }
+        });
         self.kick_audio = *bus;
-        self.dual.process(bus);
+        self.rack.mix(SD, bus, |out| self.dual.process(out));
         let [lt, mt, ht, cc, rc] = &mut self.pitched;
-        lt.process(bus);
-        mt.process(bus);
-        ht.process(bus);
-        for v in &mut self.simple {
-            v.process(bus);
+        self.rack.mix(LT, bus, |out| lt.process(out));
+        self.rack.mix(MT, bus, |out| mt.process(out));
+        self.rack.mix(HT, bus, |out| ht.process(out));
+        for (i, v) in self.simple.iter_mut().enumerate() {
+            self.rack.mix(RS + i, bus, |out| v.process(out));
         }
-        cc.process(bus);
-        rc.process(bus);
+        self.rack.mix(CC, bus, |out| cc.process(out));
+        self.rack.mix(RC, bus, |out| rc.process(out));
         // A fast gate on a long ride can otherwise spend hundreds of
         // blocks multiplying subnormal gains. Native ride has m == 1.
         if rc.v.m < 1.0 && rc.v.g.abs() < 1e-10 {

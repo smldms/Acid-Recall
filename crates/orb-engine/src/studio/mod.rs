@@ -12,6 +12,8 @@ pub use bus::SamplerBusSettings;
 pub mod convolution;
 pub mod drums;
 pub mod iron;
+pub mod kit;
+pub mod kit_play;
 fn native_tail() -> [u8; 2] { [127; 2] }
 mod fft;
 pub mod limiter;
@@ -67,6 +69,8 @@ pub struct Settings {
     /// Replacement percussion on 808 and 909, independent of the selected pattern.
     #[serde(default)]
     pub iron: [bool; 2],
+    #[serde(default, skip_serializing_if = "kit::is_empty")]
+    pub kits: [std::sync::Arc<kit::Kit>; 2],
     /// Closed 808 hat and 909 ride. The old fixed envelope is the long end.
     #[serde(default = "native_tail")]
     pub hat_tail: [u8; 2],
@@ -94,6 +98,7 @@ impl Default for Settings {
             drum_patterns: std::array::from_fn(|_| std::sync::Arc::default()),
             drum_gain_db: [0.0; 2],
             iron: [false; 2],
+            kits: Default::default(),
             hat_tail: native_tail(),
             drive_model: 0,
             sampler_bus: SamplerBusSettings::default(),

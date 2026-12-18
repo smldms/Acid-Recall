@@ -1,6 +1,10 @@
-# ACID RECALL • V2 alpha 11
+# ACID RECALL • V2 alpha 12
 
-Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through SA, including .orb338 and .recall. Use alpha 11 to open SA projects.
+Windows x64 rehearsal build. Extract the archive in a separate folder. Keep 1.1 installed and work on **copies**. The first save of a project with performance data needs a new filename if the source is older. Preserve the originals for rollback. The preview loads S2 through SB, including .orb338 and .recall. Use alpha 12 for SB projects with custom TR sounds or timing.
+
+## Foundry FORGE 137
+
+Start with Foundry-FORGE-137.recall. Scene 1 plays an unaccented 909 over an 11-step 808. Select CH and move IN DLY, then try the 808 PCF in scene 3. Drop one WAV or MP3 onto a drum instrument button or use SOUND. Each voice has its own pitch, tail trim and input delay. SOUND > WHOLE KIT > Load Classic restores stock voices without discarding USER files. Use the FIT length menu or the POLYMETER grid under GROOVE GENERATOR in RACK. See Foundry-FORGE-137-FR.md for the live sequence.
 
 ## Foundry IRON 137
 

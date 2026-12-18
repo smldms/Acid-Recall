@@ -99,7 +99,7 @@ const DELAY_SIZE: usize = 1 << 17;
 const WEIGHTS: [[f32; 5]; GROOVES.len() + 1] = [
     // 1/4  1/3  1/2   2/3   3/4 beat
     [0.0; 5],
-    [0.48, 0.0, 1.00, 0.0, 0.69],
+    [0.58, 0.0, 1.00, 0.0, 0.69],
     [0.0, 0.88, 0.0, 1.0, 0.0],
     [0.0, 0.0, 1.0, 0.0, 0.0],
     [0.96, 0.0, 0.0, 0.76, 0.0],
@@ -260,7 +260,81 @@ impl Reflections {
     }
 }
 
+/// Unity-peak, 56 Hz band-pass for the kick body and delayed low end.
+/// Topology-preserving state-variable filter at the engine rate of 44.1 kHz.
+/// The two paths are driven entirely by the selected input. No keyed notes
+/// or free-running oscillator, so tuning follows the source.
+#[derive(Default)]
+struct BassBand {
+    band: f32,
+    low: f32,
+}
+
+impl BassBand {
+    #[inline]
+    fn sample(&mut self, input: f32, damping: f32) -> f32 {
+        const G: f32 = 0.003_989_345; // tan(pi * 56 / 44100)
+        let high = (input - (damping + G) * self.band - self.low) / (1.0 + G * (damping + G));
+        let bp = self.band + G * high;
+        self.band += 2.0 * G * high;
+        self.low += 2.0 * G * bp;
+        if self.band.abs() + self.low.abs() < 1e-16 {
+            *self = Self::default();
+        }
+        bp * damping
+    }
+}
+
+#[derive(Default)]
+struct KickBody {
+    direct: BassBand,
+    roll: BassBand,
+    attack: f32,
+    dc: f32,
+}
+
+impl KickBody {
+    fn sample(
+        &mut self,
+        dry: f32,
+        pulse: f32,
+        depth: f32,
+        dirt: f32,
+        envelope: &Roll,
+    ) -> (f32, f32) {
+        let body = self.direct.sample(dry, 1.12);
+        // A 16 ms attack, squared, lets the original beater through before
+        // the reinforcement arrives. The room and taps duck independently.
+        self.attack += 0.0014 * (envelope.duck - self.attack);
+        if self.attack < 1e-16 {
+            self.attack = 0.0;
+        }
+        // Fade out the boost for already-heavy drums. The slow rectified
+        // level halves the extra gain at ~0.118, regardless of accent flags.
+        let x = envelope.follower * 8.5;
+        let square = x * x;
+        let pressure = 2.7 / (1.0 + square * square);
+        let direct = body * pressure * self.attack * self.attack;
+        let shape = 12.0 + 26.0 * dirt;
+        let direct = direct / (1.0 + shape * direct * direct).sqrt();
+        // Saturate depth gradually, keeping room for high Depth patches.
+        let gain = 7.35 * depth / (1.0 + 4.0 * depth);
+        let roll = self.roll.sample(pulse, 0.92);
+        // An even harmonic gives the roll some presence above the sub.
+        // Remove the bias before the ducker opens on each offbeat.
+        let edge = (roll * 3.2).clamp(-1.0, 1.0);
+        let edge = edge * edge;
+        self.dc += 0.005 * (edge - self.dc);
+        if self.dc.abs() < 1e-16 {
+            self.dc = 0.0;
+        }
+        let color = 0.55 * dirt * (edge - self.dc);
+        (direct * gain, 0.38 * pulse + 1.65 * roll + color)
+    }
+}
+
 pub(super) struct Return {
+    body: KickBody,
     roll: Roll,
     // Buffers have disjoint fixed lengths. Feedback is an orthogonal reflection
     // followed by a strictly contracting gain per delay line and a damping pole.
@@ -283,6 +357,7 @@ pub(super) struct Return {
 impl Default for Return {
     fn default() -> Self {
         Self {
+            body: KickBody::default(),
             roll: Roll::default(),
             lines: LENGTHS.map(|n| vec![0.0; n].into_boxed_slice()),
             index: [0; 4],
@@ -398,15 +473,20 @@ impl Return {
             let reflections = self.reflections.sample(taps, pulse, tone);
             let side = 0.60 * reflections * width * (1.5 - 0.5 * width);
             let amount = self.roll.amount;
-            let mid = mid * (1.0 - 0.42 * amount) + pulse;
+            let (body, extra) = self.body.sample(dry, pulse, depth, dirt, &self.roll);
+            // Fade both enhancements out in ROOM. Compensate the reflections
+            // for the stronger mono taps, with less lift at high Depth.
+            let lift = amount / (1.0 + depth * 2.0);
+            let side = side * (1.0 + lift * 1.20);
+            let mid = mid * (1.0 - 0.42 * amount) + pulse + lift * extra;
             let duck = self.envelope + amount * (self.roll.duck - self.envelope);
             let wet = depth * (1.0 - pump * duck) * 0.75;
-            if wet > 0.0 {
+            if depth > 0.0 {
                 // Spend headroom on the mono return first. A shared stereo
                 // budget keeps the L+R sum independent of Width, even on peaks.
                 let headroom_l = (1.0 - left[j].abs()).max(0.0);
                 let headroom_r = (1.0 - right[j].abs()).max(0.0);
-                let mid = mid * wet;
+                let mid = mid * wet + body * amount;
                 let reserve = (headroom_l.min(headroom_r) - mid.abs()).max(0.0);
                 let side = (side * wet).clamp(-reserve, reserve);
                 left[j] += mid.clamp(-headroom_l, headroom_l) + side;
@@ -499,6 +579,54 @@ mod tests {
                     .collect();
                 assert_eq!(attacks, expected, "tempo {bpm} cadence {cadence}");
             }
+        }
+    }
+
+    #[test]
+    fn short_unaccented_kick_gains_body_without_boosting_the_click() {
+        // A short pitch sweep followed by a dying 53 Hz fundamental. Drive
+        // only the isolated audio send, without an AC flag or MIDI trigger.
+        const BEAT: usize = 19_314; // 137 BPM
+        for cadence in [1, 2] {
+            let mut r = Rumble {
+                enabled: true,
+                ..Default::default()
+            };
+            r.apply_groove(cadence);
+            let mut dsp = Return {
+                bpm: 137.,
+                ..Default::default()
+            };
+            let mut dry_power = [0.0; 3];
+            let mut out_power = [0.0; 3];
+            for offset in (0..3 * BEAT).step_by(64) {
+                let dry = std::array::from_fn(|j| {
+                    let t = ((offset + j) % BEAT) as f32 / 44_100.;
+                    let phi = std::f32::consts::TAU * (53. * t + 2.5 * (1. - (-92. * t).exp()));
+                    0.16 * phi.sin() * (-13. * t).exp()
+                });
+                dsp.bd[1] = dry;
+                let (mut l, mut right) = (dry, dry);
+                dsp.mix(&r, &[[0.; 64]; 8], 1., &mut l, &mut right);
+                for j in 0..64 {
+                    if offset + j < BEAT {
+                        continue;
+                    }
+                    let section = match (offset + j) % BEAT {
+                        0..=220 => 0,      // beater, first 5 ms
+                        926..=3748 => 1,   // chest, 21–85 ms
+                        7277..=15435 => 2, // groove, 165–350 ms
+                        _ => continue,
+                    };
+                    dry_power[section] += dry[j] * dry[j];
+                    let mono = (l[j] + right[j]) * 0.5;
+                    out_power[section] += mono * mono;
+                }
+            }
+            assert!((0.9..1.1).contains(&(out_power[0] / dry_power[0])));
+            assert!(out_power[1] > 2.0 * dry_power[1]);
+            assert!(out_power[2] > 4.0 * dry_power[2]);
+            assert!(out_power[2] < out_power[1]);
         }
     }
 

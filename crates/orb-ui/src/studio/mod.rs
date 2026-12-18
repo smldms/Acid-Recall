@@ -11,6 +11,7 @@ mod rumble;
 #[cfg(test)]
 mod tests;
 mod transients;
+mod tr_import;
 mod warp_editor;
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use crate::app::App;
 use project::{Metadata, Project};
 
 enum Completed {
+    Drum(usize, usize, orb_engine::studio::kit::Lane, orb_engine::studio::kit::Lane),
     History(
         Box<history::SamplerState>,
         [Option<Box<Wave>>; 8],
@@ -286,6 +288,9 @@ impl App {
                     self.studio.history_restoring = false;
                     self.after_save = None;
                     self.studio.notice = Some(e);
+                }
+                Ok(Completed::Drum(row, column, prior, voice)) => {
+                    self.tr_complete(row, column, prior, voice);
                 }
                 Ok(Completed::History(state, runtime, changed)) => {
                     self.studio.history_restoring = false;

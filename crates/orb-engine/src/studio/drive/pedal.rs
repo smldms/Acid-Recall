@@ -10,6 +10,7 @@ pub(super) struct Pedal {
     tone: f64,
     tail: f64,
     dc: f64,
+    attack_power: f64,
     dry_power: f64,
     wet_power: f64,
 }
@@ -61,7 +62,10 @@ impl Pedal {
         // Four substeps with linear reconstruction, op-amp bandwidth and
         // slew limiting before the nonlinear stage. Decimate with a
         // triangular FIR [1 2 3 4 3 2 1]/16 centred one input sample back.
-        let delta = (input * gain - self.previous) * 0.25;
+        // The TR inserts are upstream of strip trim. Let the much quieter
+        // percussion tails reach the diodes without boosting the clean bus.
+        let pre = if drums { 1.0 + 1.5 * drive } else { 1.0 };
+        let delta = (input * gain * pre - self.previous) * 0.25;
         let mut sum = self.tail;
         self.tail = 0.0;
         for i in 1..=4 {
@@ -83,7 +87,15 @@ impl Pedal {
         let wet = wet * (ceiling / (ceiling + self.wet_power)).sqrt();
         self.dc += 0.0025 * (wet - self.dc);
         let wet = wet - self.dc;
-        let mix = a * if drums { 0.34 } else { 0.63 };
+        // Preserve the leading edge of each drum hit. As the input energy
+        // catches up, expose more of the saturated body at high settings.
+        let mix = if drums {
+            self.attack_power += 0.09 * (x * x - self.attack_power);
+            let body = (4.5 * self.dry_power / (self.attack_power + 1.0e-12)).min(1.0);
+            a * (0.32 + 0.42 * a * body)
+        } else {
+            a * 0.63
+        };
         x + mix * (wet - x)
     }
 
@@ -95,6 +107,7 @@ impl Pedal {
             &mut self.op_amp,
             &mut self.tone,
             &mut self.dc,
+            &mut self.attack_power,
             &mut self.dry_power,
             &mut self.wet_power,
             &mut self.tail,

@@ -263,9 +263,11 @@ pub(crate) fn studio_bar_edge(previous: i32, tick: i32, starting: bool) -> bool 
 pub trait ChannelDevice: SongDevice {
     /// Previous transport tick for modern Studio pattern switches only.
     fn set_studio_tick(&mut self, _previous: Option<i32>) {}
-    /// Optional Studio tail bank. Keep another owner alive while replacing this on the callback.
+    /// Custom TR voices. Swap before the old settings enter the player garbage queue.
+    fn set_voice_kit(&mut self, _kit: Option<&Arc<crate::studio::kit::Kit>>) {}
     /// Separate Studio timbres from the song's original parameter block.
     fn set_studio_kit(&mut self, _iron: bool, _decay: u8) {}
+    /// Optional Studio tail bank. Keep another owner alive while replacing this on the callback.
     fn set_drum_bank(&mut self, _bank: Option<Arc<crate::studio::drums::Bank>>) {}
     fn set_independent_hats(&mut self, _independent: bool) {}
     /// Optional extension: a separate closed-hat level, None for the legacy shared control.
@@ -889,6 +891,8 @@ impl Frame {
                 .as_ref()
                 .map(|studio| studio.settings.drum_patterns[index].clone());
             channel.set_drum_bank(bank);
+            channel.set_voice_kit(self.studio.as_ref().filter(|_| !self.vintage)
+                .map(|s| &s.settings.kits[index]));
         }
     }
     pub fn new(tables: Arc<Tables>, devices: Devices) -> Self {
@@ -1009,6 +1013,7 @@ impl Frame {
         // The first trigger at a quantized scene boundary must use the new kit.
         let sound = self.studio.as_ref().filter(|_| !self.vintage);
         for (i, channel) in self.devices.channels[2..].iter_mut().enumerate() {
+            channel.set_voice_kit(sound.map(|s| &s.settings.kits[i]));
             channel.set_studio_kit(
                 sound.is_some_and(|s| s.settings.iron[i]),
                 sound.map_or(127, |s| s.settings.hat_tail[i]),

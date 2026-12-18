@@ -527,3 +527,26 @@ fn studio_808_closed_hat_decay_is_latched_and_independent() {
     d.trigger(CH);
     assert!(d.simple[SIMPLE_CH].v.m < 1.0);
 }
+
+#[test]
+fn studio_mixed_808_kit_chooses_each_voice_independently_of_the_global_kit() {
+    let mut drum = device(DEFAULT_PARAMS, &[row(&[LT, MT, HT, CP])]);
+    drum.live[CP_SELECT] = 1;
+    let mut palette = kit::Kit::default();
+    palette.lanes[LT].source = kit::CLASSIC;
+    palette.lanes[MT].source = kit::IRON;
+    palette.lanes[CP].source = kit::IRON;
+    drum.set_voice_kit(Some(&Arc::new(palette)));
+    for global in [true, false] {
+        drum.set_studio_kit(global, 127);
+        drum.start(0);
+        drum.step(0, 0, 137_000);
+        let iron = |v: &Option<Arc<Sample>>, col| {
+            Arc::ptr_eq(v.as_ref().unwrap(), &drum.iron_bank.voice(col).unwrap())
+        };
+        assert!(!iron(&drum.pitched[0].v.sample, LT));
+        assert!(iron(&drum.pitched[1].v.sample, MT));
+        assert_eq!(iron(&drum.pitched[2].v.sample, HT), global);
+        assert!(iron(&drum.simple[SIMPLE_CP].v.sample, CP));
+    }
+}

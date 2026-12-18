@@ -8,6 +8,9 @@ use crate::midi::MidiMenu;
 
 mod acid_synth;
 mod drum_brush;
+#[cfg(test)]
+mod drop_tests;
+mod polymeter;
 mod iron;
 mod stage;
 pub(crate) use stage::Stage;
@@ -504,6 +507,27 @@ pub(crate) fn mix_meter(ui: &Ui, rect: Rect, reading: orb_engine::studio::meter:
     ));
 }
 
+/// Strip sends keep their settings when the return is bypassed.
+pub(crate) fn toggle_reverb(enabled: &mut bool, send: &mut f64) {
+    if *enabled && *send > 0.0 {
+        *send = 0.0;
+    } else {
+        *enabled = true;
+        if *send == 0.0 {
+            *send = 0.3;
+        }
+    }
+}
+
+fn insert_hint(key: &str) -> &'static str {
+    match key {
+        "dist" => "Shared drive. Route any number of machines. Adjust AMOUNT in DIST.",
+        "pcf" => "Pattern Controlled Filter. Selecting this strip moves PCF from its previous strip.",
+        "comp" => "Selecting this strip moves the compressor off the master or its previous strip.",
+        _ => "Send to SPACE. Click to restore a bypassed return.",
+    }
+}
+
 pub(crate) fn mixer_button(
     ui: &mut Ui,
     rect: Rect,
@@ -598,7 +622,7 @@ impl App {
             }
         } else {
             rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], colors.0);
-            self.drum_kit_switch(ui, rack, row, rack.rect(135.0, y + 8.0, 71.0, 20.0));
+            self.rack_drum_controls(ui, rack, row, y);
         }
         self.rack_mixer(ui, rack, row, y);
         if row < 2 && self.studio.settings.synth_slots[row].editing_synth() {
@@ -902,7 +926,17 @@ impl App {
         let p = self.panel.rows[row].pattern as usize;
         if row >= 2 {
             let length = self.drum_length(row);
-            rack.text(ui, 30.0, y + 103.0, 9.0, "LENGTH", DIM);
+            let response = polymeter::length_button(
+                ui,
+                rack,
+                rack.rect(28.0, y + 94.0, 60.0, 19.0),
+                (row, "drum-length"),
+                length,
+            )
+            .on_hover_text("Polymeter · select 1–16, 32 or 64 steps for this pattern");
+            egui::Popup::menu(&response).show(|ui| {
+                self.step_length_menu(ui, row, length, false);
+            });
             for (i, length_option) in [16, 32, 64].into_iter().enumerate() {
                 if button(
                     ui,
@@ -1147,7 +1181,7 @@ impl App {
 
     fn rack_tr(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32) {
         for i in 0..12 {
-            let (name, native) = self.drum_labels(row, i);
+            let sample = self.is_sample(row, i);
             let section = if row == 2 { "tr808" } else { "tr909" };
             let voices = if row == 2 { &VOICES_808 } else { &VOICES_909 };
             let x = 224.0 + i as f32 * 50.0;
@@ -1158,7 +1192,8 @@ impl App {
                 3.0 * rack.scale,
                 Color32::from_rgb(25, 28, 28),
             );
-            for (parameter, &(id, label)) in voices[i].iter().enumerate() {
+            let knobs = if sample { &voices[i][..1] } else { voices[i] };
+            for (parameter, &(id, label)) in knobs.iter().enumerate() {
                 self.rack_knob(
                     ui,
                     rack,
@@ -1167,14 +1202,11 @@ impl App {
                     rack.rect(x + 12.0, y + 35.0 + parameter as f32 * 40.0, 22.0, 40.0),
                 );
             }
-            if i == 11 {
+            if sample {
+                self.rack_sample_knobs(ui, rack, row, i, x, y);
+            } else if i == 11 {
                 let tail_y = y + 35.0 + voices[i].len() as f32 * 40.0;
                 self.tail_knob(ui, rack, row, rack.rect(x + 12.0, tail_y, 22.0, 40.0), "DECAY");
-            }
-            if name != native {
-                // Keep the 909 CC label clear of the right-hand RND button.
-                let dx = if i == 10 { 0.0 } else { 14.0 };
-                rack.text(ui, x + dx, y + 17.0, 9.0, native, self.machine_colors(row).0);
             }
             if i == 1 {
                 let r = &mut self.studio.settings.rumble;
@@ -1196,13 +1228,14 @@ impl App {
                     self.doc.modified = true;
                 }
             }
-            if row == 2 && (3..=7).contains(&i) {
+            if row == 2 && !sample && (3..=7).contains(&i) {
                 let id = format!("tr808.slot{i}_switch");
-                let original = self.panel.switch_position(&id) != 0;
+                let iron = self.matched_iron(row, i);
+                let original = self.panel.switch_position(&id) != 0 && !(iron && i == 7);
                 let label = match (i, original) {
-                    (3..=5, true) if self.iron_active(row) => "TIGHT",
-                    (3..=5, false) if self.iron_active(row) => "FULL",
-                    (7, false) if self.iron_active(row) => "LINK",
+                    (3..=5, true) if iron => "TIGHT",
+                    (3..=5, false) if iron => "FULL",
+                    (7, false) if iron => "LINK",
                     (3..=5, true) => "TOM",
                     (3..=5, false) => "CON",
                     (6, true) => "RIM",
@@ -1232,7 +1265,7 @@ impl App {
                 .midi_menu(ui, &id)
                 .clicked()
                 {
-                    self.panel.set_switch(&id, u8::from(!original));
+                    self.toggle_808_variant(i, original);
                 }
             }
             if row == 3 && i == 0 {
@@ -1251,25 +1284,7 @@ impl App {
                     self.panel.press("tr909.flam_button", 0.0);
                 }
             }
-            let selected = if row == 2 {
-                self.panel.inst808
-            } else {
-                self.panel.inst909
-            };
-            if accent_button(
-                ui,
-                rack,
-                rack.rect(224.0 + i as f32 * 50.0, y + 202.0, 46.0, 18.0),
-                (row, "instrument", i),
-                name,
-                selected == i,
-                self.machine_colors(row).0,
-            )
-            .clicked()
-            {
-                self.panel.select_instrument(row == 2, i);
-                self.panel.focus = row;
-            }
+            self.drum_selector(ui, rack, row, i, rack.rect(x, y + 202.0, 46.0, 18.0), false);
         }
         let length = self.drum_length(row);
         let page = self.rack_drum_pages(ui, rack, row, y, length);
@@ -1341,6 +1356,7 @@ impl App {
         length: usize,
     ) -> usize {
         if length <= 16 {
+            self.rack_short_lengths(ui, rack, row, y, length);
             return 0;
         }
         let pattern = self.panel.rows[row].pattern;
@@ -1539,11 +1555,12 @@ impl App {
         let meter = self.panel.studio_meters[row];
         mix_meter(ui, rack.rect(888.0, y + 38.0, 5.0, 40.0), meter);
         for (i, name) in ["DIST", "PCF", "COMP", "REV"].into_iter().enumerate() {
-            let id = format!("{mixer}.{}", name.to_ascii_lowercase());
+            let key = name.to_ascii_lowercase();
+            let id = format!("{mixer}.{key}");
             let on = if i == 3 {
-                self.studio.settings.sends[row] > 0.0
+                self.studio.settings.enabled && self.studio.settings.sends[row] > 0.0
             } else {
-                self.panel.toggle_on(&id)
+                self.panel.insert_active(&id)
             };
             if button(
                 ui,
@@ -1561,10 +1578,12 @@ impl App {
                     id.clone()
                 },
             )
+            .on_hover_text(insert_hint(&key))
             .clicked()
             {
                 if i == 3 {
-                    self.studio.settings.sends[row] = if on { 0.0 } else { 0.3 };
+                    let settings = &mut self.studio.settings;
+                    toggle_reverb(&mut settings.enabled, &mut settings.sends[row]);
                     self.studio.changed();
                     self.doc.modified = true;
                 } else {

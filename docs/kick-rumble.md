@@ -1,6 +1,6 @@
 # Kick Rumble · V2 preview
 
-In Studio or Performance play a four-on-the-floor 909 pattern. Turn on **Kick Rumble** with the **909** source and choose **Gallop**. Listen for three pulses between kicks. **Gallop** and **Triplet** both load at **23% Depth**. New sessions start with Gallop selected and the return off. Saved projects, scenes and USER presets retain their own values. To change just the depth of an older Gallop or Triplet patch, double-click Depth and save the result.
+In Studio or Performance play four strong BD hits on the 909, leaving AC empty. Turn on **Kick Rumble** with the **909** source and choose **Gallop**. Listen for the weight just after the click, then three pulses between kicks. **Gallop** and **Triplet** both load at **23% Depth**. New sessions start with Gallop selected and the return off. Saved projects, scenes and USER presets retain their own values. To change just the depth of an older Gallop or Triplet patch, double-click Depth and save the result.
 
 The selector in the header changes only the rhythm. For example, switch from **1/16** to **1/8 T** for two bars and return to **1/16** without losing your settings. The preset menu below the source buttons loads the rhythm, six knobs and Sync together. Both controls keep your current source and bypass state.
 
@@ -14,12 +14,18 @@ The selector in the header changes only the rhythm. For example, switch from **1
 
 Pulses follow each actual hit, including an off-grid or syncopated kick. There is no independent pattern running in the background. **Sync** changes the room decay. The pulses always follow the tempo.
 
+## A heavy kick without programming accents
+
+For a starting point at 137 BPM set the 909 BD level to 101/127, Tune to 51, Attack to 100 and Decay to 59. Try **Gallop** at 23%, then **Triplet** at the same depth. Start with the BD soloed and add the hats once the rebounds sit under the kick. If an imported kick already has a long bass tail, start lower and increase Pump.
+
+The four rhythmic modes reinforce the body of the original kick before the first delayed pulse. The extra gain backs off on louder kicks. No accent is added to the pattern. With the return disabled, or with Depth at zero, only the original kick remains after the short smoothing ramp. The eight ROOM presets keep their diffuse sound. Saved groove patches retain their parameters and use the revised sound. Recheck the balance on older projects, especially with high Depth.
+
 ## Playing the return
 
-- **Depth** sets the amount of return mixed with the dry kick.
+- **Depth** sets the body and tail mixed with the dry kick. The body gain tapers off at higher settings.
 - **Length** sets the nominal room decay from 120 to 2,400 ms. With **Sync** it selects ¼, ½, 1 or 2 beats.
 - **Tone** opens the return filter. **Dirt** adds compensated soft saturation.
-- **Pump** ducks the return when the source hits. Try 85–95% to keep the attack clear.
+- **Pump** ducks the room and the delayed pulses when the source hits. The body remains audible. Try 85–95% to keep the attack clear.
 - **Width** spreads the upper harmonics of the rhythmic taps and the room. Try 0%, 50% and 100% in stereo while leaving Depth at 23%. At 0% the return is mono. The sub stays centered as Width increases.
 - Drag vertically, hold Shift for fine adjustment or double-click to restore one knob from the active groove, or Bunker in ROOM mode.
 - Right-click for MIDI Learn. A CC assigned to the header selects Room, Gallop, Triplet, Offbeat and Forge in order. This discrete selection stays independent of continuous performance macros.
@@ -36,7 +42,11 @@ Enter a name under **USER** and use **Save to USER**. Saving over an existing en
 
 Each drum machine copies both BD voices before the snare and the other instruments reach the bus. The send follows mute, the strip level ramp and gain trim. **Both** uses half of each signal. **SMP** selects one of eight sampler lanes after its gain, gate, duck, mute and solo, before the shared sampler insert. The sampler bus gain and enable also apply.
 
-Four preallocated feedback delays feed the room. Groove modes add a filtered mono copy of the kick through a separate delay with no feedback. A transient follower shapes each tap and lets the ducker recover between hits. Changing tempo crossfades the read positions. The stereo branch combines the room difference with harmonics from the rhythmic taps. A short reflection (7.5 ms) and a 24 dB/octave high-pass at 180 Hz separate this texture from the centered bass. The mono return takes priority. The same side signal is added on the left and subtracted on the right, with a shared headroom limit. Changing Width preserves the mono sum at the return, upstream of the master compressor and fader.
+Four preallocated feedback delays feed the room. Groove modes add a filtered mono copy of the kick through a separate delay with no feedback. A transient follower shapes each tap and lets the ducker recover between hits.
+
+The original kick and the taps drive two broad 56 Hz band-pass filters. A squared envelope with a 16 ms attack fades in reinforcement after the initial click. The source level controls this reinforcement, keeping accented or sustained hits in check. The tap path adds an even harmonic, removes its DC component, then passes through the ducker with the room. These feed-forward paths use no additional delay buffers and follow the pitch of the kick.
+
+Changing tempo crossfades the read positions. The stereo branch combines the room difference with harmonics from the rhythmic taps. A short reflection (7.5 ms) and a 24 dB/octave high-pass at 180 Hz separate this texture from the centered bass. The mono return takes priority. The same side signal is added on the left and subtracted on the right, with a shared headroom limit. Changing Width preserves the mono sum at the return, upstream of the master compressor and fader.
 
 Muting the source lets pending taps and room reflections die away. Turning off Kick Rumble or lowering Depth to zero fades out the whole return.
 

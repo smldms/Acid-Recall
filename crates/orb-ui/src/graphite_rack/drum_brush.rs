@@ -241,6 +241,48 @@ mod tests {
     }
 
     #[test]
+    fn one_pointer_click_wakes_each_tr_insert_in_fit_and_rack() {
+        for fit in [true, false] {
+            let ctx = Context::default();
+            let mut app = App::new(Panel::new(), None);
+            app.studio.modern = true;
+            frame(&ctx, &mut app, fit, vec![]);
+            for row in [2usize, 3] {
+                for (i, fx) in ["dist", "pcf", "comp", "rev"].into_iter().enumerate() {
+                    if fx == "rev" && fit {
+                        continue;
+                    }
+                    let id = format!("mixer{}.{fx}", row + 1);
+                    let widget = if fit {
+                        Id::unique(("graphite-button", id.as_str()))
+                    } else {
+                        Id::unique(("graphite-button", (row, "route", i)))
+                    };
+                    let pos = ctx.read_response(widget).unwrap().interact_rect.center();
+                    if fx == "rev" {
+                        app.studio.settings.enabled = false;
+                        app.studio.settings.sends[row] = 0.6;
+                    } else {
+                        app.panel.adopt(&format!("{fx}.on"), 0);
+                        assert!(!app.panel.insert_active(&id));
+                    }
+                    for expected in [true, false] {
+                        for pressed in [true, false] {
+                            frame(&ctx, &mut app, fit, vec![mouse(pos, pressed)]);
+                        }
+                        if fx == "rev" {
+                            assert!(app.studio.settings.enabled);
+                            assert_eq!(app.studio.settings.sends[row], if expected { 0.6 } else { 0.0 });
+                        } else {
+                            assert_eq!(app.panel.insert_active(&id), expected, "{id} fit={fit}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn drag_fills_skipped_hits_and_erases_on_reverse_in_both_studio_layouts() {
         for fit in [true, false] {
             let ctx = Context::default();

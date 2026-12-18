@@ -464,10 +464,15 @@ impl Router {
                 if panel_boolean(id) {
                     // Like sampler.on, latching controller buttons send their absolute state.
                     // Retain the original panel event so mouse, MIDI and player stay in sync.
-                    if panel.toggle_on(id) != (cc.value >= 64) {
+                    if id.starts_with("mixer") {
+                        panel.set_mixer_switch(id, cc.value >= 64);
+                    } else if panel.toggle_on(id) != (cc.value >= 64) {
                         panel.press(id, now);
                     }
                 } else if crate::studio::midi::is_boolean(id) {
+                    if id == "sampler.dist" && cc.value >= 64 && !panel.toggle_on("dist.on") {
+                        panel.press("dist.on", now);
+                    }
                     panel.set_knob(
                         id,
                         behavior::knob_from_engine(i32::from(u8::from(cc.value >= 64)) * 127),

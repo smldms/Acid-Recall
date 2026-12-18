@@ -19,6 +19,8 @@ pub(super) fn group(id: &str) -> usize {
         "tr909" | "mixer4" | "pattern4" => 5,
         s if s.starts_with("sampler") => 6,
         _ => match id {
+            s if s.starts_with("studio.tr808.") => 4,
+            s if s.starts_with("studio.tr909.") => 5,
             "studio.trim808" | "studio.iron808" | "studio.ch808" => 4,
             "studio.trim909" | "studio.iron909" | "studio.ride909" => 5,
             "studio.send1" | "studio.filter1" => 0,
@@ -156,6 +158,24 @@ impl Bank {
             }
             if audio && include(["studio.iron808", "studio.iron909"][i]) {
                 dest.iron[i] = next.iron[i];
+            }
+            if audio && allowed(i + 4) {
+                let key = ["studio.tr808.", "studio.tr909."][i];
+                let prior = std::mem::replace(&mut dest.kits[i], next.kits[i].clone());
+                for id in self.protected.keys().filter(|k| k.starts_with(key)) {
+                    if self.locked(id, op)
+                        && let Some((_, column, field)) = crate::studio::midi::tr_target(id)
+                    {
+                        let from = &prior.lanes[column];
+                        let to = &mut std::sync::Arc::make_mut(&mut dest.kits[i]).lanes[column];
+                        match field {
+                            "tune" => to.tune = from.tune,
+                            "decay" => to.decay = from.decay,
+                            "delay" => to.delay_ms = from.delay_ms,
+                            _ => {}
+                        }
+                    }
+                }
             }
             if audio && include(["studio.ch808", "studio.ride909"][i]) {
                 dest.hat_tail[i] = next.hat_tail[i];
@@ -411,6 +431,15 @@ pub(super) fn morph(a: &Snapshot, b: &Snapshot, amount: u16) -> Snapshot {
     let (a, b, o) = (&a.settings, &b.settings, &mut out.settings);
     for i in 0..2 {
         o.hat_tail[i] = mix(f64::from(a.hat_tail[i]), f64::from(b.hat_tail[i])).round() as u8;
+        if a.kits[i] != b.kits[i] {
+            let kit = std::sync::Arc::make_mut(&mut o.kits[i]);
+            for (j, z) in kit.lanes.iter_mut().enumerate().skip(1) {
+                let (x, y) = (&a.kits[i].lanes[j], &b.kits[i].lanes[j]);
+                z.tune = mix(f64::from(x.tune), f64::from(y.tune)).round() as i8;
+                z.decay = mix(f64::from(x.decay), f64::from(y.decay)).round() as u8;
+                z.delay_ms = mix(f64::from(x.delay_ms), f64::from(y.delay_ms)).round() as u8;
+            }
+        }
         o.drum_gain_db[i] = mix(a.drum_gain_db[i], b.drum_gain_db[i]);
         let (x, y, z) = (&a.synth_slots[i], &b.synth_slots[i], &mut o.synth_slots[i]);
         for field in FIELDS {

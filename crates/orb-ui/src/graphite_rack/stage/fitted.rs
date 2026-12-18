@@ -93,7 +93,7 @@ impl App {
             if keys {
                 head.set_height((inner.height() * if quick { 0.33 } else { 0.49 }).floor());
             }
-            let rack = self.band_header(ui, row, head, false);
+            let rack = self.band_header(ui, row, head, quick);
             if !keys {
                 continue;
             }
@@ -186,32 +186,12 @@ impl App {
             }
             self.rack_random_button(ui, rack, row, cell(voices, 2, 3));
         } else if row < 4 {
-            let inst = if row == 2 {
-                self.panel.inst808
-            } else {
-                self.panel.inst909
-            };
             let rack = Rack {
                 scale: rack.scale.min(voices.width() / 360.0),
                 ..rack
             };
             for i in 0..12 {
-                let (label, native) = self.drum_labels(row, i);
-                if accent_button(
-                    ui,
-                    rack,
-                    cell(voices, i, 12),
-                    (row, "instrument", i),
-                    native,
-                    inst == i,
-                    self.machine_colors(row).0,
-                )
-                .on_hover_text(if label == native { label.into() } else { format!("{native} / {label}") })
-                .clicked()
-                {
-                    self.panel.select_instrument(row == 2, i);
-                    self.panel.focus = row;
-                }
+                self.drum_selector(ui, rack, row, i, cell(voices, i, 12), true);
             }
         } else {
             for i in 0..8 {
@@ -388,13 +368,22 @@ impl App {
             ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0)
         }
         .min(pages - 1);
-        let label = if pages == 1 {
-            format!("LEN {count}")
+        let page_id = ("fit-page", row);
+        let response = if pages == 1 {
+            polymeter::length_button(ui, rack, rect, page_id, count)
         } else {
-            format!("{}/{pages}", page + 1)
-        };
-        let response = button(ui, rack, rect, ("fit-page", row), &label, false)
-            .on_hover_text(format!("{count} steps · select page or change length"));
+            let label = if row < 4 && pages <= 8 {
+                format!("LEN {count}  {}/{pages}", page + 1)
+            } else {
+                format!("{}/{pages}", page + 1)
+            };
+            button(ui, rack, rect, page_id, &label, false)
+        }
+        .on_hover_text(if row < 4 {
+            format!("Polymeter · {count} steps · select page or change loop length")
+        } else {
+            format!("{count} steps · select page or change length")
+        });
         egui::Popup::menu(&response).show(|ui| {
             if pages > 1 {
                 ui.horizontal(|ui| {
@@ -437,37 +426,9 @@ impl App {
                 ui.separator();
             }
             if row < 4 {
-                ui.label("LENGTH IN STEPS");
-                egui::Grid::new(("fit-lengths", row))
-                    .num_columns(4)
-                    .show(ui, |ui| {
-                        let extra = if synth {
-                            3
-                        } else if row >= 2 {
-                            2
-                        } else {
-                            0
-                        };
-                        for n in (1..=16).chain([32, 64, 128].into_iter().take(extra)) {
-                            if ui.selectable_label(count == n, n.to_string()).clicked() {
-                                if synth {
-                                    use orb_engine::studio::acid_synth::PhraseLength;
-                                    self.studio.settings.synth_slots[row]
-                                        .set_length(PhraseLength::Steps(n as u16));
-                                    self.studio.changed();
-                                    self.doc.modified = true;
-                                } else if row < 2 {
-                                    self.panel.set_pattern_length(row, n as u8);
-                                } else {
-                                    self.drum_set_length(row, n);
-                                }
-                                page = page.min(n.div_ceil(16) - 1);
-                            }
-                            if n <= 16 && n % 4 == 0 {
-                                ui.end_row();
-                            }
-                        }
-                    });
+                if let Some(n) = self.step_length_menu(ui, row, count, synth) {
+                    page = page.min(n.div_ceil(16) - 1);
+                }
             } else {
                 ui.label("LENGTH IN BARS");
                 ui.horizontal(|ui| {

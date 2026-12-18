@@ -302,6 +302,34 @@ fn unloading_can_be_undone_and_redone_with_the_original_pcm_and_warp_settings() 
 }
 
 #[test]
+fn polymeter_save_reopens_each_tr_length_and_keeps_hidden_hits() {
+    let (mut app, mut audio, ctx) = setup();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("polymeter.recall");
+    app.drum_set_length(2, 64);
+    app.drum_set_step(2, 4, 63, 1);
+    app.drum_set_length(2, 11);
+    app.drum_set_length(3, 7);
+    // End the edit frame, forwarding each new length to the song mirror.
+    app.flush_studio_settings();
+    app.link.as_mut().unwrap().sync(&mut app.panel);
+    audio.render_i16(&mut [0; CALL_FRAMES * 4]);
+    app.link.as_mut().unwrap().sync(&mut app.panel);
+    assert_eq!(app.link.as_ref().unwrap().patterns()[2][1], 11);
+    assert_eq!(app.link.as_ref().unwrap().patterns()[3][1], 7);
+    app.save_to(&path);
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    app.new_now();
+    app.open_now(&path);
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    assert_eq!((app.drum_length(2), app.drum_length(3)), (11, 7));
+    app.drum_set_length(2, 64);
+    assert_eq!(app.drum_step(2, 4, 63), 1);
+}
+
+#[test]
 fn save_and_open_restore_embedded_sample_last_step_and_mix_settings() {
     for extension in ["recall", "orb338"] {
         let (mut app, mut audio, ctx) = setup();
@@ -680,5 +708,88 @@ fn foundry_iron_reopens_with_independent_drum_patterns_and_recalls_the_pedals() 
         let settings = &audio.current_mut().frame.studio.as_ref().unwrap().settings;
         assert_eq!(settings.drive_model, scenes[i].settings.drive_model);
         assert_eq!(settings.hat_tail, scenes[i].settings.hat_tail);
+    }
+}
+
+#[test]
+fn one_strip_click_wakes_bypassed_processors_and_keeps_saved_routes() {
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demos/Foundry-IRON-137.recall");
+    app.open_now(&demo);
+    finish(&mut app, &mut audio, &ctx);
+    check_comp(&mut app, &mut audio, 1, true);
+    assert!(!app.panel.toggle_on("pcf.on"));
+    // The kit stores an off PCF. Exercise every route with the real audio
+    // callback, including the case where a scene left a route armed.
+    for row in [2, 3, 0, 1] {
+        for fx in ["pcf", "dist"] {
+            let gate = format!("{fx}.on");
+            let id = format!("mixer{}.{fx}", row + 1);
+            if app.panel.toggle_on(&gate) {
+                app.panel.press(&gate, 0.);
+                check_comp(&mut app, &mut audio, 1, true);
+            }
+            for armed in [false, true] {
+                assert!(!app.panel.insert_active(&id));
+                assert_eq!(app.panel.toggle_on(&id), armed);
+                if fx == "dist" {
+                    assert_eq!(app.capture_scene().controls[&id], i32::from(armed));
+                }
+                app.panel.press(&id, 0.);
+                check_comp(&mut app, &mut audio, 1, true);
+                let routing = &audio.current_mut().frame.state.channels[row].routing;
+                assert!(if fx == "pcf" { routing.pcf } else { routing.dist });
+                assert!(app.panel.toggle_on(&gate) && app.panel.insert_active(&id));
+                app.panel.press(if armed { &id } else { &gate }, 0.);
+                check_comp(&mut app, &mut audio, 1, true);
+                assert!(!app.panel.insert_active(&id));
+            }
+        }
+    }
+    app.panel.press("mixer3.pcf", 0.);
+    app.panel.press("mixer4.pcf", 0.);
+    check_comp(&mut app, &mut audio, 1, true);
+    assert!(!app.panel.insert_active("mixer3.pcf"));
+    assert!(app.panel.insert_active("mixer4.pcf"));
+    app.panel.press("comp.on", 0.);
+    app.panel.press("mixer4.comp", 0.);
+    check_comp(&mut app, &mut audio, 5, true);
+    assert!(app.panel.insert_active("mixer4.comp"));
+}
+
+#[test]
+fn forge_137_recalls_portable_user_drums_and_input_delays() {
+    let (mut app, mut audio, ctx) = setup();
+    app.studio.modern = true;
+    app.open_now(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/demos/Foundry-FORGE-137.recall"));
+    finish(&mut app, &mut audio, &ctx);
+    assert!(app.studio.notice.is_none(), "{:?}", app.studio.notice);
+    assert_eq!(app.panel.transport.tempo, 137_000);
+    let scenes: Vec<_> = app.scenes.bank.snapshots().cloned().collect();
+    assert_eq!(scenes.len(), 8);
+    for i in [3,0,6,2,1,7,5,4,0] {
+        let scene = &scenes[i];
+        assert_eq!(scene.patterns[2][1], [11,9,7,11,6,13,7,9][i]);
+        assert_eq!(scene.patterns[3][1],16);
+        let kits = &scene.settings.kits;
+        for (m,j) in [(0,4),(0,8),(1,7),(1,8)] {
+            let lane = &kits[m].lanes[j];
+            assert!(lane.sample.as_ref().is_some_and(|s| s.frames() > 0));
+        }
+        if i == 0 {
+            for step in (0..16).step_by(4) {
+                let pos = 2 + step * 12;
+                assert_eq!(&scene.patterns[3][pos..pos+2], &[0,2]);
+            }
+        }
+        assert!(kits[1].lanes[8].delay_ms > 0);
+        app.scene_midi(&format!("scene.{}", i+1),1.0);
+        app.scene_midi("scene.recall",1.0);
+        app.flush_studio_settings();
+        check_comp(&mut app,&mut audio,1,true);
+        let st=&audio.current_mut().frame.studio.as_ref().unwrap().settings;
+        assert!(st.kits == *kits, "scene {} did not reach the engine", i+1);
     }
 }

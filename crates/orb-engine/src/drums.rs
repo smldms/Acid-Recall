@@ -42,6 +42,9 @@ pub struct Voice {
     pub active: bool,
     /// `+0xC`: the read position (in samples) of the next block.
     pub pos: usize,
+    /// Studio layer only. Zero bypasses interpolation entirely, retaining
+    /// the original sample reads and duration for untransposed voices.
+    rate: f64,
     /// `+0x10`: the frames left; the voice ends when it reaches 0 or less.
     pub left: i32,
     /// `+0x14`: the blocks the gain is held (multiplier 1.0).
@@ -64,9 +67,19 @@ impl Voice {
         self.m = m;
         self.g = st(gain as f64 * SCALE);
         self.pos = 0;
+        self.rate = 0.0;
         // `sub_1000AA80`: the frame count, `CWaveSample+0x4C`
         self.left = s.frames() as i32;
         self.active = true;
+    }
+
+    /// Apply a playback-rate multiplier at note-on. DUAL voices share one
+    /// phase, so the snare body and noise move together.
+    pub(crate) fn tune(&mut self, ratio: f64) {
+        if self.active && ratio != 1.0 {
+            self.rate = ratio;
+            self.left = (f64::from(self.left) / ratio).ceil() as i32;
+        }
     }
 
     /// Slot 1, 0x1001EB30 (every class): inactive, gain 0.
@@ -123,8 +136,15 @@ fn padded(s: &Option<Arc<Sample>>) -> &[i16] {
 
 /// Sample `i` of `d`, or 0 past the end (the original reads on into its padding and beyond;
 /// with the built-in samples and the shipped tables every read stays inside the padding).
-fn at(d: &[i16], i: usize) -> f64 {
-    d.get(i).copied().unwrap_or(0) as f64
+fn at(d: &[i16], i: usize, rate: f64) -> f64 {
+    if rate == 0.0 {
+        return d.get(i).copied().unwrap_or(0) as f64;
+    }
+    let position = i as f64 * rate;
+    let j = position as usize;
+    let a = d.get(j).copied().unwrap_or(0) as f64;
+    let b = d.get(j + 1).copied().unwrap_or(0) as f64;
+    a + (b - a) * (position - j as f64)
 }
 
 /// `SIMPLE_VOICE` (process 0x1001E300): `out += g*s`.
@@ -170,8 +190,8 @@ impl Simple {
         for k in 0..32 {
             let (i, j) = (2 * k, 2 * k + 1);
             let g2 = g * mult;
-            let s1 = at(d, p + j);
-            let s0 = at(d, p + i);
+            let s1 = at(d, p + j, self.v.rate);
+            let s0 = at(d, p + i, self.v.rate);
             out[j] = st(s1 * g + out[j] as f64);
             out[i] = st(out[i] as f64 + g * s0);
             g = g2;
@@ -226,8 +246,8 @@ impl Filter {
             let (i, j) = (2 * k, 2 * k + 1);
             let yc = y * c;
             let g2 = g * mult;
-            let s1g = at(d, p + j) * g;
-            let y0 = yc + g * at(d, p + i);
+            let s1g = at(d, p + j, self.v.rate) * g;
+            let y0 = yc + g * at(d, p + i, self.v.rate);
             let cy0 = c * y0;
             out[i] = st(out[i] as f64 + y0);
             let y1 = cy0 + s1g;
@@ -302,9 +322,9 @@ impl Dual {
         for k in 0..32 {
             let (i, j) = (2 * k, 2 * k + 1);
             let g2n = g2 * mult;
-            let x0 = (at(da, pa + i) + at(db, pb + i) * g2) * g1;
+            let x0 = (at(da, pa + i, self.v.rate) + at(db, pb + i, self.v.rate) * g2) * g1;
             out[i] = st(out[i] as f64 + x0);
-            let x1 = (g2 * at(db, pb + j) + at(da, pa + j)) * g1;
+            let x1 = (g2 * at(db, pb + j, self.v.rate) + at(da, pa + j, self.v.rate)) * g1;
             out[j] = st(out[j] as f64 + x1);
             g2 = g2n;
         }
